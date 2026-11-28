@@ -9,16 +9,18 @@ nøgler ligger i 1Password-boksen **YourGuide** og som miljøvariabler i Claude-
   hos Simply.com. Testet live: login med kode, kalender "Ture", indbakke-scan, arkiv i Drive.
 - **Database:** Cloudflare D1 `yourguide` i Vesteuropa (id `5561a35f-fe7d-4c52-b7f3-58397a917e43`).
 - **Cron:** worker `yourguide-cron` (ingen offentlig URL) kalder `/api/cron` hvert kvarter med `CRON_KEY`.
-- **Hemmeligheder i Pages:** `SESSION_SECRET`, `CRON_KEY` (tilfældige, kun i Cloudflare), `GOOGLE_SA_JSON`.
-  Mangler: `NUMINA_API_KEY`, `ANTHROPIC_API_KEY`.
+- **Hemmeligheder i Pages:** `SESSION_SECRET`, `CRON_KEY` (tilfældige, kun i Cloudflare), `GOOGLE_SA_JSON`,
+  `NUMINA_API_KEY` (virksomheden "YourGuide sandbox", fuld adgang), `ANTHROPIC_API_KEY`.
+- **Testet live 28.11.:** tysk forespørgsel i indbakken → tur med korrekte felter og kalenderpost; Gmail-kladde i tråden;
+  fakturakladde i Numina-sandboxen (salgskonto 1030 "Salg til kunder u/moms", ingen momskode, EUR).
 - **Domæne:** yourguide.dk hos Simply.com (registrar og DNS). MX/SPF/DKIM/DMARC til Google, CNAME `app` til Pages.
 - **Google Workspace:** `eva@yourguide.dk` og `markus@yourguide.dk`, begge superadministratorer uden totrinsbekræftelse endnu.
 - **Google Cloud:** organisation `yourguide.dk` (514292708168), projekt `yourguide-516110`; nøglepolitikken er kun slået fra
   for projektet. Domain-wide delegation verificeret.
 - **Cloudflare-adgang:** element "Cloudflare API – Claude agent" (tag `claude:CLOUDFLARE`) i boksen YourGuide.
   Det er samme token som Sommerhus og har adgang til hele kontoen (Pages, Workers, D1).
-- **Mangler:** Numina-konto og API-nøgle, Claude API-nøgle til automatisk læsning af forespørgsler,
-  totrinsbekræftelse, Eva som almindelig bruger i stedet for superadministrator.
+- **Mangler:** bankkonto i Numina (uden den kan fakturaer ikke bogføres), skift fra sandbox til Evas rigtige
+  Numina-virksomhed, totrinsbekræftelse, Eva som almindelig bruger i stedet for superadministrator.
 
 ## Adgang for Claude (1Password)
 
@@ -30,6 +32,8 @@ git eller i miljøet.
 | --- | --- | --- |
 | Simply.com API | API Credential: `username` = kontonummer (fx `S123456`), `credential` = API-nøgle | `yourguide:SIMPLY` |
 | Google service account yourguide-app | API Credential: `credential` = hele JSON-nøglen | `yourguide:GOOGLE_SA` |
+| Numina API YourGuide | API Credential: `credential` = nøgle (sandbox) | `yourguide:NUMINA` |
+| claude yourguide api | API Credential: `credential` = Claude API-nøgle | `yourguide:ANTHROPIC` |
 | Cloudflare API – Claude agent | API Credential: `credential` = token (konto `c9830657b475cc09bd2fd21cecf2eab3`) | `claude:CLOUDFLARE` |
 
 Service account'en `yourguide-app@yourguide-516110.iam.gserviceaccount.com` (klient-id `108304639591248200491`, projekt `yourguide-516110`) optræder som superadministrator `markus@yourguide.dk` i Admin SDK og som den enkelte bruger i Gmail/Kalender/Drive.
@@ -54,8 +58,8 @@ https://www.googleapis.com/auth/admin.directory.user,https://www.googleapis.com/
 
 ## Næste skridt
 
-1. Numina: konto (eller sandbox), API-nøgle → `wrangler pages secret put NUMINA_API_KEY`, vælg salgskonto under Opsætning.
-2. Claude API-nøgle → `ANTHROPIC_API_KEY`, så forespørgsler i indbakken oprettes som ture automatisk.
+1. Numina: bankkonto i sandboxen for at teste bogføring; derefter Evas rigtige virksomhed og ny nøgle.
+2. Slet testdata (kunde "Nordreisen Test GmbH", tur NR-2027-114) når Eva har set flowet.
 3. Totrinsbekræftelse på begge konti; Eva til almindelig bruger.
 4. Før drift: skær domain-wide delegation ned til `https://mail.google.com/` (eller `gmail.modify` + `gmail.send`),
    `calendar` og `drive.file`, og slå nøglepolitikken til igen, når nøglen er roteret.
