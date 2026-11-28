@@ -5,14 +5,17 @@ nøgler ligger i 1Password-boksen **YourGuide** og som miljøvariabler i Claude-
 
 ## Status (28.11.2026)
 
-- **Domæne:** yourguide.dk er registreret hos Simply.com, og DNS ligger der også (ns1-4.simply.com).
-- **Google Workspace:** tilmeldt med eva@yourguide.dk som første konto. Kontoen var midlertidigt spærret af
-  Googles misbrugsfilter efter tilmeldingen, men er låst op igen.
-- **DNS, sat af Googles tilmelding via Simply.com:**
-  - TXT `google-site-verification=0r8YpIaLo9fquqPZP59Q_LLc0D0gHM1TO1tSUdIZgzg`
-  - TXT `v=spf1 include:_spf.google.com ~all`
-  - MX `1 smtp.google.com`
-- **Mangler:** DKIM, DMARC, en separat administratorkonto og en service account til appen.
+- **Domæne:** yourguide.dk hos Simply.com (registrar og DNS). Kun dette domæne på Simply-kontoen.
+- **DNS (verificeret):** MX `1 smtp.google.com`, SPF, DKIM `google._domainkey`, DMARC `p=none` med rapporter til eva@,
+  Googles domænebekræftelse.
+- **Google Workspace:** brugerne `eva@yourguide.dk` og `markus@yourguide.dk`, begge superadministratorer, ingen med totrinsbekræftelse endnu.
+  Mail leveres (testet).
+- **Google Cloud:** organisationen `yourguide.dk` (id 514292708168), projekt `yourguide-516110`. Politikken
+  `iam.managed.disableServiceAccountKeyCreation` er slået fra for projektet (kun der). Aktiverede API'er bl.a. Admin SDK,
+  Gmail, Calendar, Drive, Groups Settings, People.
+- **Domain-wide delegation:** sat op og verificeret (Gmail, Admin SDK, Kalender).
+- **Mangler:** totrinsbekræftelse, Cloudflare-adgang (model ikke besluttet: GitHub Actions-secret som i Padel eller
+  1Password som i Sommerhus), Numina-konto og API-nøgle.
 
 ## Adgang for Claude (1Password)
 
@@ -25,7 +28,7 @@ git eller i miljøet.
 | Simply.com API | API Credential: `username` = kontonummer (fx `S123456`), `credential` = API-nøgle | `yourguide:SIMPLY` |
 | Google service account yourguide-app | API Credential: `credential` = hele JSON-nøglen | `yourguide:GOOGLE_SA` |
 
-Service account'en optræder som `eva@yourguide.dk` i Admin SDK (ikke hemmeligt).
+Service account'en `yourguide-app@yourguide-516110.iam.gserviceaccount.com` (klient-id `108304639591248200491`, projekt `yourguide-516110`) optræder som superadministrator `markus@yourguide.dk` i Admin SDK og som den enkelte bruger i Gmail/Kalender/Drive.
 
 `op` er ikke installeret i containeren og hentes ved behov:
 
@@ -39,7 +42,7 @@ op item list --vault YourGuide
 
 **Udviklingsfase: fuld kontrol.** Service account'ens klient-id har disse scopes, mens opsætningen og
 appen bygges. Når appen er i drift, skæres listen ned til det, appen bruger (fx `gmail.readonly`,
-`calendar`, `drive.file`). Service account'en optræder som en superadministrator (`eva@yourguide.dk`).
+`calendar`, `drive.file`). Sat op og verificeret 28.11.2026.
 
 ```
 https://www.googleapis.com/auth/admin.directory.user,https://www.googleapis.com/auth/admin.directory.user.security,https://www.googleapis.com/auth/admin.directory.group,https://www.googleapis.com/auth/admin.directory.orgunit,https://www.googleapis.com/auth/admin.directory.domain,https://www.googleapis.com/auth/admin.directory.rolemanagement,https://www.googleapis.com/auth/admin.reports.audit.readonly,https://www.googleapis.com/auth/apps.groups.settings,https://mail.google.com/,https://www.googleapis.com/auth/gmail.settings.basic,https://www.googleapis.com/auth/gmail.settings.sharing,https://www.googleapis.com/auth/calendar,https://www.googleapis.com/auth/drive,https://www.googleapis.com/auth/contacts
