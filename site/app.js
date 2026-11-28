@@ -93,21 +93,30 @@ function render() {
   ({ overblik: renderOverview, ture: renderTours, faktura: renderInvoicing, kunder: renderCustomers, indstillinger: renderSettings })[view]();
 }
 
+let loginEmail = '';
 function renderLogin() {
-  main.innerHTML = `
+  main.innerHTML = loginEmail ? `
+    <form class="card login" data-form="login-code">
+      <h2>Tjek din mail</h2>
+      <p class="hint">Vi har sendt en kode til ${esc(loginEmail)}. Den gælder i 10 minutter.</p>
+      <label>Kode <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required autofocus></label>
+      <div class="actions"><button class="primary">Log ind</button><button type="button" data-action="login-back">Anden mail</button></div>
+    </form>` : `
     <form class="card login" data-form="login">
       <h2>Log ind</h2>
-      <label>Adgangskode <input type="password" name="password" autocomplete="current-password" required autofocus></label>
-      <div class="actions"><button class="primary">Log ind</button></div>
+      <label>Din mail <input type="email" name="email" autocomplete="email" placeholder="navn@yourguide.dk" required autofocus></label>
+      <div class="actions"><button class="primary">Send kode</button></div>
     </form>`;
 }
+
+const gmailThread = (threadId) => `https://mail.google.com/mail/u/${encodeURIComponent(S.mailbox ?? '')}/#all/${encodeURIComponent(threadId)}`;
 
 function tourRow(t, { action = '' } = {}) {
   const c = customer(t.customerId);
   return `
     <li class="row clickable" data-action="edit-tour" data-id="${esc(t.id)}">
       <div>
-        <div class="title">${esc(t.title)}</div>
+        <div class="title">${esc(t.title)}${t.source?.type === 'mail' ? ' <span class="badge src">fra mail</span>' : ''}</div>
         <div class="meta">${esc(fmtDate(t.date))}${t.start ? ` · ${esc(timeSpan(t))}` : ''} · ${esc(c?.name ?? 'Ukendt kunde')}${t.pax ? ` · ${esc(t.pax)} pers.` : ''}</div>
         ${t.meetingPoint ? `<div class="meta">${esc(t.meetingPoint)}</div>` : ''}
       </div>
@@ -142,11 +151,35 @@ function renderOverview() {
       ${stat('Klar til faktura', ready, 'tur', 'ture')}
       ${stat('Udestående', outstanding, 'faktureret tur', 'fakturerede ture')}
     </div>
+    ${mailsSection()}
     <h2>Kommende ture</h2>
     <div class="card">
       ${upcoming.length ? `<ul class="list">${upcoming.map((t) => tourRow(t, { action: quickAction(t) })).join('')}</ul>`
         : '<div class="empty">Ingen kommende ture. Tryk på “+ Ny tur” for at oprette den første.</div>'}
     </div>`;
+}
+
+function mailsSection() {
+  if (!S.googleConfigured) return '';
+  const info = S.sync.inboxInfo;
+  const status = `Indbakken tjekkes hvert kvarter${S.aiConfigured ? ', og forespørgsler oprettes som ture' : ''}. Sidst ${esc(fmtTime(S.sync.lastInboxScan))}${info?.bookings ? ` · ${info.bookings} nye forespørgsler` : ''}.`;
+  const rows = S.mails.map((m) => `
+    <li class="row">
+      <div>
+        <div class="title">${esc(m.subject || '(intet emne)')}</div>
+        <div class="meta">${esc(m.from_name || m.from_addr)}${m.received ? ` · ${esc(fmtTime(m.received))}` : ''}${m.note ? ` · ${esc(m.note)}` : ''}</div>
+        ${m.snippet ? `<div class="meta">${esc(m.snippet)}</div>` : ''}
+      </div>
+      <div class="right">
+        <button class="small" data-action="mail-tour" data-id="${esc(m.id)}">Opret tur</button>
+        <a class="small btn" href="${esc(gmailThread(m.thread_id))}" target="_blank" rel="noopener">Åbn mail</a>
+        <button class="small" data-action="mail-ignore" data-id="${esc(m.id)}">Ignorér</button>
+      </div>
+    </li>`).join('');
+  return `
+    ${S.mails.length ? `<h2>Mails at se på</h2><div class="card"><ul class="list">${rows}</ul></div>` : ''}
+    <div class="actions" style="align-items:center"><button class="small" data-action="inbox">Tjek indbakke nu</button><span class="hint">${status}</span></div>
+    ${S.sync.calendarError ? `<p class="warn">Kalender: ${esc(S.sync.calendarError)}</p>` : ''}`;
 }
 
 function renderTours() {
@@ -288,20 +321,21 @@ function renderSettings() {
     </form>
     <h2>Arkiv</h2>
     <div class="card">
-      <p class="hint">Hver nat hentes en kopi af bogføringen fra Numina: posteringer, fakturaer som PDF og alle bilag. Download den jævnligt og læg den et andet sted, fx i OneDrive eller iCloud, så den ikke kun ligger på serveren.</p>
-      <p class="hint">Sidst hentet: ${esc(fmtTime(S.sync.lastArchive))}${info ? ` · ${info.posteringer} posteringer, ${info.fakturaer} fakturaer` : ''}</p>
+      <p class="hint">Hver nat lægges en kopi af bogføringen fra Numina (posteringer, fakturaer som PDF og alle bilag) og af turregistret i mappen "YourGuide arkiv" i ${esc(S.mailbox ?? 'postkassens')} Google Drive.</p>
+      <p class="hint">Sidst opdateret: ${esc(fmtTime(S.sync.lastArchive))}${info ? ` · ${info.posteringer} posteringer, ${info.fakturaer} fakturaer` : ''}</p>
       <div class="actions">
-        <a class="btn" href="/api/archive.zip">Download arkiv (zip)</a>
-        ${S.numinaConfigured ? '<button type="button" data-action="archive">Hent fra Numina nu</button>' : ''}
+        ${info?.folderId ? `<a class="btn" href="https://drive.google.com/drive/folders/${esc(info.folderId)}" target="_blank" rel="noopener">Åbn i Drive</a>` : ''}
+        ${S.googleConfigured ? '<button type="button" data-action="archive">Opdater arkiv nu</button>' : ''}
       </div>
     </div>
     <h2>Kalender</h2>
     <div class="card">
-      <p class="hint">Abonnér på denne adresse i Outlook, Google eller Apple Kalender, så vises alle ture automatisk. Adressen er hemmelig: alle med linket kan se turene.</p>
+      ${S.googleConfigured ? `<p class="hint">Alle ture lægges automatisk i kalenderen "Ture" i ${esc(S.mailbox)} Google Kalender. Ret ture her i appen, ikke i kalenderen.</p>` : ''}
+      <p class="hint">Andre kalendere kan abonnere på denne adresse. Den er hemmelig: alle med linket kan se turene.</p>
       <div class="urlbox"><input readonly value="${esc(icsUrl)}" id="ics-url" aria-label="Kalenderadresse"><button data-action="copy-ics">Kopiér</button></div>
       <div class="actions"><button class="small danger" data-action="rotate-ics">Lav ny adresse</button></div>
     </div>
-    <div class="actions"><button data-action="logout">Log ud</button></div>`;
+    <div class="actions" style="align-items:center"><button data-action="logout">Log ud</button><span class="hint">Logget ind som ${esc(S.user)}</span></div>`;
 
   if (S.numinaConfigured && !numinaOptions) {
     run(async () => {
@@ -338,6 +372,7 @@ function tourDialog(t) {
         <label>Start <input type="time" name="start" value="${esc(t.start)}"></label>
         <label>Slut <input type="time" name="end" value="${esc(t.end)}"></label>
       </div>
+      <div id="conflicts" class="warn" aria-live="polite"></div>
       <label>Mødested <input name="meetingPoint" value="${esc(t.meetingPoint)}"></label>
       <div class="grid3">
         <label>Deltagere <input type="number" name="pax" min="0" inputmode="numeric" value="${esc(t.pax)}"></label>
@@ -353,6 +388,7 @@ function tourDialog(t) {
       </div>
       <label>Noter <textarea name="notes">${esc(t.notes)}</textarea></label>
       ${t.invoiceRef ? `<p class="hint">Faktura: ${esc(t.invoiceRef)}</p>` : ''}
+      ${t.source?.type === 'mail' ? `<p class="hint">Fra mail: <a href="${esc(gmailThread(t.source.threadId))}" target="_blank" rel="noopener">${esc(t.source.subject || t.source.from)}</a></p>` : ''}
       <div class="actions">
         <button class="primary">Gem</button>
         ${isNew ? '' : `<button type="button" data-action="confirmation" data-id="${esc(t.id)}">Bekræftelse</button>`}
@@ -361,6 +397,29 @@ function tourDialog(t) {
         ${isNew ? '' : `<button type="button" class="danger" data-action="delete-tour" data-id="${esc(t.id)}">Slet</button>`}
       </div>
     </form>`);
+  checkConflicts();
+}
+
+let conflictTimer;
+function checkConflicts() {
+  clearTimeout(conflictTimer);
+  conflictTimer = setTimeout(async () => {
+    const form = dialog.querySelector('form[data-form=tour]');
+    const box = $('#conflicts');
+    if (!form || !box) return;
+    const d = formData(form);
+    if (!d.date) { box.textContent = ''; return; }
+    try {
+      const qs = new URLSearchParams({ date: d.date, start: d.start, end: d.end, exclude: form.dataset.id });
+      const r = await api('GET', `conflicts?${qs}`);
+      const fmt = (iso) => new Date(iso).toLocaleTimeString('da-DK', { hour: '2-digit', minute: '2-digit' });
+      const msgs = [
+        ...r.tours.map((t) => `Anden tur samme dag: ${t.title}${t.start ? ` kl. ${t.start}` : ''} (${STATUS[t.status]})`),
+        ...r.busy.map((b) => `Optaget i kalenderen ${fmt(b.start)}–${fmt(b.end)}`),
+      ];
+      box.textContent = msgs.join(' · ');
+    } catch { box.textContent = ''; }
+  }, 300);
 }
 
 function customerDialog(c) {
@@ -461,6 +520,7 @@ function confirmationDialog(t) {
     <div class="hint">Til: ${esc(mail.to || '(kunden har ingen e-mail)')}<br>Emne: ${esc(mail.subject)}</div>
     <pre class="mail" id="mail-body">${esc(mail.body)}</pre>
     <div class="actions">
+      ${S.googleConfigured && mail.to ? `<button type="button" class="primary" data-action="gmail-draft" data-id="${esc(t.id)}">Læg som kladde i Gmail</button>` : ''}
       <a class="btn" href="${esc(href)}">Åbn i mailprogram</a>
       <button type="button" data-action="copy-mail">Kopiér tekst</button>
       <button type="button" data-action="close">Luk</button>
@@ -480,14 +540,24 @@ document.addEventListener('submit', (e) => {
 
   if (kind === 'login') {
     return run(async () => {
-      await api('POST', 'login', formData(form));
+      const { email } = formData(form);
+      await api('POST', 'login', { email });
+      loginEmail = email.trim().toLowerCase();
+      renderLogin();
+    });
+  }
+  if (kind === 'login-code') {
+    return run(async () => {
+      await api('POST', 'login', { email: loginEmail, code: formData(form).code });
+      loginEmail = '';
       await reload();
     });
   }
   if (kind === 'tour' || kind === 'customer') {
     const path = kind === 'tour' ? 'tours' : 'customers';
     return run(async () => {
-      await api(id ? 'PUT' : 'POST', id ? `${path}/${id}` : path, formData(form));
+      const saved = await api(id ? 'PUT' : 'POST', id ? `${path}/${id}` : path, formData(form));
+      if (kind === 'tour' && form.dataset.mail) await api('POST', `mails/${form.dataset.mail}/linked`, { tourId: saved.id });
       dialog.close();
       await reload();
     }, 'Gemt');
@@ -574,12 +644,44 @@ document.addEventListener('click', (e) => {
       });
     case 'archive':
       el.disabled = true;
-      toast('Henter arkiv fra Numina…');
+      toast('Opdaterer arkivet i Drive…');
       return run(async () => {
-        const info = await api('POST', 'numina/archive');
+        const info = await api('POST', 'archive');
         await reload();
         toast(`Arkiv opdateret: ${info.nyePdf} nye fakturaer, ${info.nyeBilag} nye bilag`);
       });
+    case 'inbox':
+      el.disabled = true;
+      return run(async () => {
+        const r = await api('POST', 'inbox');
+        await reload();
+        toast(r.new ? `${r.new} nye mails · ${r.bookings} forespørgsler` : 'Ingen nye mails');
+      });
+    case 'mail-ignore':
+      return run(async () => {
+        await api('POST', `mails/${id}/ignore`);
+        await reload();
+      });
+    case 'mail-tour': {
+      const m = S.mails.find((x) => x.id === id);
+      const match = S.customers.find((c) => c.email && c.email === m.from_addr);
+      tourDialog({ date: today(), status: 'forespoergsel', title: m.subject, notes: m.snippet, customerId: match?.id });
+      dialog.querySelector('form').dataset.mail = id;
+      return undefined;
+    }
+    case 'gmail-draft': {
+      const t = S.tours.find((x) => x.id === id);
+      const mail = confirmationText(t);
+      el.disabled = true;
+      return run(async () => {
+        const r = await api('POST', `tours/${id}/draft`, { to: mail.to, subject: mail.subject, text: mail.body });
+        toast('Kladden ligger i Gmail');
+        window.open(r.url, '_blank', 'noopener');
+      });
+    }
+    case 'login-back':
+      loginEmail = '';
+      return renderLogin();
     case 'copy-mail': return run(() => navigator.clipboard.writeText($('#mail-body').textContent), 'Kopieret');
     case 'copy-ics': return run(() => navigator.clipboard.writeText($('#ics-url').value), 'Kopieret');
     case 'rotate-ics':
@@ -608,6 +710,7 @@ document.addEventListener('input', (e) => {
   q.setSelectionRange(pos, pos);
 });
 document.addEventListener('change', (e) => {
+  if (e.target.closest('form[data-form=tour]') && ['date', 'start', 'end'].includes(e.target.name)) checkConflicts();
   if (e.target.id !== 'status-filter') return;
   filter.status = e.target.value;
   renderTours();

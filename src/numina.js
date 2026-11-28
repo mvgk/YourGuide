@@ -1,6 +1,5 @@
 // Numina-kobling. Numina er det registrerede bogføringssystem: turregistret opretter,
 // bogfører og sender fakturaer der, og læser betalinger og bogføring tilbage.
-import { createHash } from 'node:crypto';
 
 const BASE = 'https://api.numina.app';
 
@@ -14,9 +13,10 @@ export class NuminaError extends Error {
 }
 
 export class Numina {
-  constructor({ apiKey, fetchImpl = fetch, base = BASE }) {
+  constructor({ apiKey, fetchImpl, base = BASE }) {
     this.apiKey = apiKey;
-    this.fetch = fetchImpl;
+    // Cloudflare kræver, at fetch kaldes uden andet `this`; derfor en pil-funktion.
+    this.fetch = fetchImpl ?? ((...args) => fetch(...args));
     this.base = base;
   }
 
@@ -52,7 +52,7 @@ export class Numina {
   async binary(path) {
     const res = await this.raw('GET', path);
     if (!res.ok) throw new NuminaError(`Numina svarede ${res.status} på ${path}`, { status: res.status });
-    return Buffer.from(await res.arrayBuffer());
+    return new Uint8Array(await res.arrayBuffer());
   }
 
   async paged(path, key, query = {}, pageSize = 500) {
@@ -185,8 +185,9 @@ export function addDays(iso, days) {
 }
 
 // Samme sæt ture giver samme nøgle, så et genforsøg efter en timeout ikke laver en faktura mere.
-export function invoiceKey(tourIds) {
-  return `inv-${createHash('sha256').update([...tourIds].sort().join(',')).digest('hex').slice(0, 40)}`;
+export async function invoiceKey(tourIds) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode([...tourIds].sort().join(',')));
+  return `inv-${[...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 40)}`;
 }
 
 export function isPaid(invoice) {

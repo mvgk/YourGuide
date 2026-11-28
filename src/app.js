@@ -1,0 +1,314 @@
+// Hele API'et som én fetch-handler: kaldes fra Cloudflare Pages Functions og fra tests.
+import { Repo } from './db.js';
+import { ValidationError, INVOICEABLE, cleanSettings, cphDate, cphHour } from './model.js';
+import { Google, GoogleError } from './google.js';
+import { Numina, NuminaError, invoiceLine, invoiceKey, addDays, isPaid } from './numina.js';
+import { buildCalendar } from './ics.js';
+import { startLogin, finishLogin, logoutCookie, sessionUser, safeEqual } from './auth.js';
+import { syncTour, conflicts } from './calendar.js';
+import { scanInbox } from './inbox.js';
+import { runArchive } from './archive.js';
+
+const PAYMENT_SYNC_MS = 6 * 3600 * 1000;
+
+export class HttpError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+
+const json = (status, body, headers = {}) => new Response(JSON.stringify(body), {
+  status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...headers },
+});
+
+async function readJson(req) {
+  if (!/^application\/json/.test(req.headers.get('content-type') ?? '')) throw new HttpError(415, 'Forventede JSON');
+  const text = await req.text();
+  if (text.length > 1_000_000) throw new HttpError(413, 'For stor forespørgsel');
+  try { return JSON.parse(text || '{}'); } catch { throw new HttpError(400, 'Ugyldig JSON'); }
+}
+
+// Google-klienten genbruges mellem kald i samme isolat, så adgangstokens caches.
+let googleCache = { key: null, client: null };
+function googleFor(env) {
+  if (!env.GOOGLE_SA_JSON) return null;
+  if (googleCache.key !== env.GOOGLE_SA_JSON) googleCache = { key: env.GOOGLE_SA_JSON, client: new Google(env.GOOGLE_SA_JSON) };
+  return googleCache.client;
+}
+
+export function context(env, now = () => new Date()) {
+  const repo = new Repo(env.DB);
+  const google = googleFor(env);
+  const numina = env.NUMINA_API_KEY ? new Numina({ apiKey: env.NUMINA_API_KEY }) : null;
+  const cal = { google: env.MAILBOX ? google : null, repo, mailbox: env.MAILBOX, appUrl: env.APP_URL };
+  return { env, repo, google, numina, cal, now };
+}
+
+const requireNumina = (ctx) => {
+  if (!ctx.numina) throw new HttpError(400, 'Numina er ikke sat op');
+  return ctx.numina;
+};
+
+// ---------------- Fakturering og betalinger ----------------
+
+async function createInvoice(ctx, body) {
+  const { repo } = ctx;
+  const ids = Array.isArray(body.tourIds) ? [...new Set(body.tourIds)] : [];
+  const tours = await Promise.all(ids.map((id) => repo.tour(id)));
+  if (!tours.length || tours.some((t) => !t)) throw new HttpError(400, 'Vælg mindst én tur');
+  if (tours.some((t) => !INVOICEABLE.includes(t.status))) throw new HttpError(400, 'Kun bekræftede eller gennemførte ture kan faktureres');
+  if (new Set(tours.map((t) => t.customerId)).size > 1) throw new HttpError(400, 'Turene skal høre til samme kunde');
+  tours.sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start));
+  const stamp = new Date().toISOString();
+
+  if (body.manual) {
+    for (const t of tours) await repo.saveTour({ ...t, status: 'faktureret', invoiceRef: null, numinaInvoiceId: null, invoicedAt: stamp });
+    return { invoiceRef: null };
+  }
+
+  const api = requireNumina(ctx);
+  const s = await repo.settings();
+  const customer = await repo.customer(tours[0].customerId);
+  if (!s.numina.salesAccountNumber) throw new HttpError(400, 'Vælg salgskonto under Opsætning');
+  const mode = s.numina.mode;
+  if (mode === 'send' && !customer.email && !customer.ean) throw new HttpError(400, `${customer.name} mangler e-mail eller EAN-nummer`);
+
+  const contactId = await api.ensureContact(customer);
+  await repo.setNuminaContact(customer.id, contactId);
+
+  const issueDate = cphDate(ctx.now());
+  const refs = [...new Set(tours.map((t) => t.reference).filter(Boolean))].join(', ').slice(0, 200);
+  const invoice = await api.createInvoice({
+    contact_id: contactId,
+    issue_date: issueDate,
+    due_date: addDays(issueDate, customer.paymentDays ?? s.paymentDays),
+    currency: customer.currency || 'DKK',
+    sales_account_number: s.numina.salesAccountNumber,
+    // null betyder ingen moms; det skal sendes eksplicit, ellers bruges kontoens standardkode.
+    items: tours.map((t) => ({ ...invoiceLine(t, customer.language), vat_code: s.numina.vatCode })),
+    ...(s.invoiceMemo ? { memo: s.invoiceMemo } : {}),
+    ...(refs ? { order_reference: refs } : {}),
+    ...(s.numina.bankAccountId ? { bank_account_id: s.numina.bankAccountId } : {}),
+    book: mode !== 'draft',
+    ...(mode === 'send' ? { delivery: customer.ean ? { e_invoice: { number: customer.ean, save_to_contact: true } } : { email: {} } } : {}),
+  }, await invoiceKey(ids));
+
+  const invoiceRef = invoice.invoice_number ? `Faktura ${invoice.invoice_number}` : 'Kladde i Numina';
+  for (const t of tours) await repo.saveTour({ ...t, status: 'faktureret', invoiceRef, numinaInvoiceId: invoice.id, invoicedAt: stamp });
+  const sendFailed = mode === 'send' && (invoice.delivery_status === 'failed' || invoice.e_invoice_status === 'failed');
+  return { invoiceRef, warning: sendFailed ? `${invoiceRef} er bogført, men afsendelsen fejlede. Send den igen fra Numina.` : null };
+}
+
+async function syncPayments(ctx) {
+  const { repo } = ctx;
+  const api = requireNumina(ctx);
+  const pending = (await repo.toursByStatus('faktureret')).filter((t) => t.numinaInvoiceId);
+  const byInvoice = new Map();
+  for (const t of pending) byInvoice.set(t.numinaInvoiceId, [...(byInvoice.get(t.numinaInvoiceId) ?? []), t]);
+  let paid = 0;
+  const errors = [];
+  for (const [invoiceId, tours] of byInvoice) {
+    try {
+      const inv = await api.getInvoice(invoiceId);
+      const ref = inv.invoice_number ? `Faktura ${inv.invoice_number}` : null;
+      for (const t of tours) {
+        const next = { ...t, ...(ref ? { invoiceRef: ref } : {}), ...(isPaid(inv) ? { status: 'betalt' } : {}) };
+        if (next.status !== t.status || next.invoiceRef !== t.invoiceRef) await repo.saveTour(next);
+      }
+      if (isPaid(inv)) paid += tours.length;
+    } catch (err) {
+      errors.push(err.message);
+    }
+  }
+  await repo.updateSync({ lastPaymentSync: ctx.now().toISOString(), lastError: errors[0] ?? null });
+  return { checked: byInvoice.size, paid, errors };
+}
+
+async function importCustomers(ctx) {
+  const { repo } = ctx;
+  const known = new Set((await repo.customers()).map((c) => c.numinaContactId).filter(Boolean));
+  let added = 0;
+  for (const c of await requireNumina(ctx).customers()) {
+    if (known.has(c.numinaContactId) || !c.name) continue;
+    const { numinaContactId, ...fields } = c;
+    await repo.addCustomer(fields, { numinaContactId });
+    added += 1;
+  }
+  return { added };
+}
+
+async function archive(ctx) {
+  if (!ctx.google || !ctx.env.MAILBOX) throw new HttpError(400, 'Google er ikke sat op');
+  const info = await runArchive({ env: ctx.env, repo: ctx.repo, google: ctx.google, numina: ctx.numina, today: cphDate(ctx.now()) });
+  await ctx.repo.updateSync({ lastArchive: ctx.now().toISOString(), archiveInfo: info });
+  return info;
+}
+
+async function inbox(ctx) {
+  if (!ctx.google || !ctx.env.MAILBOX) throw new HttpError(400, 'Google er ikke sat op');
+  const info = await scanInbox({ env: ctx.env, repo: ctx.repo, google: ctx.google, onTour: (t) => syncTour(ctx.cal, t) });
+  await ctx.repo.updateSync({ lastInboxScan: ctx.now().toISOString(), inboxInfo: info });
+  return info;
+}
+
+// Kaldes af cron-workeren hvert kvarter.
+export async function cron(ctx) {
+  const out = {};
+  const sync = await ctx.repo.sync();
+  const t = ctx.now();
+  const step = async (name, fn) => {
+    try { out[name] = await fn(); } catch (err) { out[name] = { error: err.message }; await ctx.repo.updateSync({ lastError: `${name}: ${err.message}` }); }
+  };
+  if (ctx.google && ctx.env.MAILBOX) await step('inbox', () => inbox(ctx));
+  if (ctx.numina && (!sync.lastPaymentSync || t - new Date(sync.lastPaymentSync) >= PAYMENT_SYNC_MS)) await step('payments', () => syncPayments(ctx));
+  const archivedToday = sync.lastArchive && cphDate(new Date(sync.lastArchive)) === cphDate(t);
+  if (ctx.google && ctx.env.MAILBOX && !archivedToday && cphHour(t) >= 2) await step('archive', () => archive(ctx));
+  return out;
+}
+
+// ---------------- Router ----------------
+
+async function state(ctx, user) {
+  const { repo, env } = ctx;
+  return {
+    user,
+    customers: await repo.customers(),
+    tours: await repo.tours(),
+    settings: await repo.settings(),
+    sync: await repo.sync(),
+    mails: await repo.openMails(),
+    icsToken: await repo.icsToken(),
+    mailbox: env.MAILBOX ?? null,
+    numinaConfigured: Boolean(ctx.numina),
+    googleConfigured: Boolean(ctx.google && env.MAILBOX),
+    aiConfigured: Boolean(env.ANTHROPIC_API_KEY),
+  };
+}
+
+async function api(ctx, req, url) {
+  const { repo, env } = ctx;
+  const parts = url.pathname.split('/').filter(Boolean); // ['api', resource, id, action]
+  const [, resource, id, action] = parts;
+  const method = req.method;
+  const secure = url.protocol === 'https:';
+
+  if (resource === 'cron' && method === 'POST') {
+    if (!env.CRON_KEY || !(await safeEqual(req.headers.get('x-cron-key') ?? '', env.CRON_KEY))) throw new HttpError(401, 'Forkert nøgle');
+    return json(200, await cron(ctx));
+  }
+  if (resource === 'login' && method === 'POST') {
+    const body = await readJson(req);
+    if (body.code == null) {
+      await startLogin({ env, repo, google: ctx.google, email: body.email });
+      return json(200, { ok: true });
+    }
+    const cookie = await finishLogin({ env, repo, email: body.email, code: body.code, secure });
+    if (!cookie) throw new HttpError(401, 'Forkert eller udløbet kode');
+    return json(200, { ok: true }, { 'Set-Cookie': cookie });
+  }
+
+  const user = await sessionUser(env, req.headers.get('cookie'));
+  if (!user) throw new HttpError(401, 'Log ind');
+  if (resource === 'logout' && method === 'POST') return json(200, { ok: true }, { 'Set-Cookie': logoutCookie() });
+  if (resource === 'state' && method === 'GET') return json(200, await state(ctx, user));
+
+  if (resource === 'customers') {
+    if (method === 'POST' && !id) return json(201, await repo.addCustomer(await readJson(req)));
+    if (method === 'PUT' && id) {
+      const c = await repo.updateCustomer(id, await readJson(req));
+      if (!c) throw new HttpError(404, 'Findes ikke');
+      return json(200, c);
+    }
+    if (method === 'DELETE' && id) {
+      if (!(await repo.deleteCustomer(id))) throw new HttpError(404, 'Findes ikke');
+      return json(200, { ok: true });
+    }
+  }
+
+  if (resource === 'tours') {
+    if (method === 'POST' && !id) {
+      const t = await repo.addTour(await readJson(req));
+      await syncTour(ctx.cal, t);
+      return json(201, t);
+    }
+    if (method === 'PUT' && id && !action) {
+      const t = await repo.updateTour(id, await readJson(req));
+      if (!t) throw new HttpError(404, 'Findes ikke');
+      await syncTour(ctx.cal, t);
+      return json(200, t);
+    }
+    if (method === 'DELETE' && id) {
+      const t = await repo.tour(id);
+      if (!t || !(await repo.deleteTour(id))) throw new HttpError(404, 'Findes ikke');
+      await syncTour(ctx.cal, t, { deleted: true });
+      return json(200, { ok: true });
+    }
+    if (method === 'POST' && id && action === 'draft') {
+      if (!ctx.google || !env.MAILBOX) throw new HttpError(400, 'Gmail er ikke sat op');
+      const t = await repo.tour(id);
+      if (!t) throw new HttpError(404, 'Findes ikke');
+      const b = await readJson(req);
+      if (!b.to) throw new HttpError(400, 'Kunden har ingen e-mail');
+      const draft = await ctx.google.createDraft(env.MAILBOX, {
+        from: env.MAILBOX, to: String(b.to), subject: String(b.subject ?? ''), text: String(b.text ?? ''),
+        inReplyTo: t.source?.messageIdHeader ?? null,
+      }, t.source?.threadId);
+      return json(200, { draftId: draft.id, url: `https://mail.google.com/mail/u/${encodeURIComponent(env.MAILBOX)}/#drafts` });
+    }
+  }
+
+  if (resource === 'conflicts' && method === 'GET') {
+    const date = url.searchParams.get('date') ?? '';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new HttpError(400, 'Ugyldig dato');
+    return json(200, await conflicts(ctx.cal, {
+      date, start: url.searchParams.get('start') || '', end: url.searchParams.get('end') || '', excludeTourId: url.searchParams.get('exclude'),
+    }));
+  }
+
+  if (resource === 'mails' && id && method === 'POST' && action === 'ignore') {
+    await repo.setMailKind(id, 'ignoreret');
+    return json(200, { ok: true });
+  }
+  if (resource === 'mails' && id && method === 'POST' && action === 'linked') {
+    const { tourId } = await readJson(req);
+    const m = await repo.mail(id);
+    if (!m || !(await repo.tour(tourId))) throw new HttpError(404, 'Findes ikke');
+    await repo.patchTour(tourId, { source: { type: 'mail', mailId: m.id, threadId: m.thread_id, messageIdHeader: m.message_id_header, from: m.from_addr, subject: m.subject } });
+    await repo.setMailKind(id, 'forespoergsel', tourId);
+    return json(200, { ok: true });
+  }
+
+  if (resource === 'invoices' && method === 'POST') return json(200, await createInvoice(ctx, await readJson(req)));
+  if (resource === 'settings' && method === 'PUT') return json(200, await repo.kvSet('settings', cleanSettings(await readJson(req))));
+  if (resource === 'ics-token' && method === 'POST') return json(200, { icsToken: await repo.rotateIcsToken() });
+  if (resource === 'inbox' && method === 'POST') return json(200, await inbox(ctx));
+  if (resource === 'archive' && method === 'POST') return json(200, await archive(ctx));
+  if (resource === 'numina' && !action) {
+    if (id === 'options' && method === 'GET') return json(200, await requireNumina(ctx).options());
+    if (id === 'import-customers' && method === 'POST') return json(200, await importCustomers(ctx));
+    if (id === 'sync' && method === 'POST') return json(200, await syncPayments(ctx));
+  }
+  throw new HttpError(404, 'Findes ikke');
+}
+
+async function ics(ctx, url) {
+  const m = /^\/cal\/([0-9a-f]+)\.ics$/.exec(url.pathname);
+  if (!m || !(await safeEqual(m[1], await ctx.repo.icsToken()))) throw new HttpError(404, 'Findes ikke');
+  const body = buildCalendar({ tours: await ctx.repo.tours(), customers: await ctx.repo.customers(), businessName: (await ctx.repo.settings()).businessName });
+  return new Response(body, { headers: { 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'no-store' } });
+}
+
+export async function handle(req, env, now) {
+  const ctx = context(env, now);
+  const url = new URL(req.url);
+  try {
+    if (url.pathname.startsWith('/cal/') && req.method === 'GET') return await ics(ctx, url);
+    if (url.pathname.startsWith('/api/')) return await api(ctx, req, url);
+    throw new HttpError(404, 'Findes ikke');
+  } catch (err) {
+    if (err instanceof HttpError) return json(err.status, { error: err.message });
+    if (err instanceof ValidationError) return json(400, { error: err.message });
+    if (err instanceof NuminaError) return json(err.status && err.status < 500 ? 400 : 502, { error: err.message });
+    if (err instanceof GoogleError) return json(502, { error: err.message });
+    console.error(err);
+    return json(500, { error: 'Intern fejl' });
+  }
+}

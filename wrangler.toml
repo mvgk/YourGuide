@@ -1,0 +1,19 @@
+# Cloudflare Pages: statiske filer i site/, API i functions/ (kalder src/app.js).
+name = "yourguide"
+pages_build_output_dir = "site"
+compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+MAILBOX = "eva@yourguide.dk"
+ALLOWED_EMAILS = "eva@yourguide.dk,markus@yourguide.dk"
+APP_URL = "https://app.yourguide.dk"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "yourguide"
+database_id = "00000000-0000-0000-0000-000000000000" # sættes ved første deploy
+migrations_dir = "migrations"
+
+# Hemmeligheder (wrangler pages secret put ...): SESSION_SECRET, CRON_KEY,
+# GOOGLE_SA_JSON, NUMINA_API_KEY og valgfrit ANTHROPIC_API_KEY.

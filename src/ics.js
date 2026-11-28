@@ -29,7 +29,7 @@ function fold(line) {
   let cur = '';
   let bytes = 0;
   for (const ch of line) {
-    const n = Buffer.byteLength(ch);
+    const n = new TextEncoder().encode(ch).length;
     if (bytes + n > (out.length ? 74 : 75)) {
       out.push(cur);
       cur = '';

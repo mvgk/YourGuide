@@ -1,12 +1,20 @@
 {
   "name": "yourguide",
-  "version": "0.1.0",
-  "description": "Turregister for YourGuide: aftaler, kalender og fakturakladder",
+  "version": "0.2.0",
+  "description": "Turregister for YourGuide: aftaler, kalender, indbakke og fakturering via Numina",
   "type": "module",
   "private": true,
   "engines": { "node": ">=22" },
   "scripts": {
-    "start": "node server.js",
-    "test": "node --test"
+    "test": "node --test --no-warnings",
+    "dev": "wrangler pages dev",
+    "deploy": "wrangler pages deploy"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.14.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "wrangler": "4.169.0"
   }
 }

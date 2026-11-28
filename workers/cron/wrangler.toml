@@ -1,0 +1,11 @@
+name = "yourguide-cron"
+main = "index.js"
+compatibility_date = "2026-11-01"
+
+[vars]
+APP_URL = "https://app.yourguide.dk"
+
+[triggers]
+crons = ["*/15 * * * *"]
+
+# Hemmelighed: CRON_KEY (samme værdi som i Pages-projektet).

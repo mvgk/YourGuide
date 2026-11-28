@@ -1,0 +1,140 @@
+// Testhjælpere: D1 oven på node:sqlite og en efterlignet omverden (Google, Numina, Claude).
+import { DatabaseSync } from 'node:sqlite';
+import { readFileSync, readdirSync } from 'node:fs';
+import { generateKeyPairSync } from 'node:crypto';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+export function d1() {
+  const db = new DatabaseSync(':memory:');
+  for (const f of readdirSync(path.join(root, 'migrations')).sort()) db.exec(readFileSync(path.join(root, 'migrations', f), 'utf8'));
+  const norm = (args) => args.map((a) => (a === undefined ? null : a));
+  const stmt = (sql, args = []) => ({
+    bind: (...a) => stmt(sql, norm(a)),
+    first: async () => db.prepare(sql).get(...args) ?? null,
+    all: async () => ({ results: db.prepare(sql).all(...args) }),
+    run: async () => ({ meta: { changes: Number(db.prepare(sql).run(...args).changes) } }),
+  });
+  return { prepare: (sql) => stmt(sql), raw: db };
+}
+
+export function serviceAccount() {
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
+  return JSON.stringify({ type: 'service_account', client_email: 'yourguide-app@test.iam.gserviceaccount.com', private_key: privateKey });
+}
+
+const b64url = (s) => Buffer.from(s).toString('base64url');
+export const decodeRaw = (raw) => Buffer.from(raw, 'base64url').toString('utf8');
+export const mimeBody = (raw) => {
+  const text = decodeRaw(raw);
+  const body = text.split('\r\n\r\n').slice(1).join('\r\n\r\n').replace(/\r\n/g, '');
+  return Buffer.from(body, 'base64').toString('utf8');
+};
+
+// En lille verden med postkasse, kalendere, Drive, Numina og Claude.
+export function world() {
+  const w = {
+    calls: [],
+    inbox: [],          // gmail-beskeder {id, threadId, from, subject, body, date}
+    sent: [],
+    drafts: [],
+    calendars: [{ id: 'primary', summary: 'eva@yourguide.dk' }],
+    events: new Map(),  // `${cal}/${id}` -> event
+    busy: [],
+    drive: new Map(),   // id -> {name, parents, mimeType, data}
+    numina: { paid: false, invoices: [], ledger: [{ id: 'le-1', date: '2026-06-20', entry_number: 1, account_number: 1000, text: 'Faktura 1001', amount: -320, currency: 'EUR' }] },
+    extractions: new Map(), // mail-id -> booking-udtræk
+    failSend: false,
+  };
+  const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+  let n = 0;
+
+  w.fetch = async (input, init = {}) => {
+    const req = input instanceof Request ? input : null;
+    const url = new URL(req ? req.url : String(input));
+    const method = (init.method ?? req?.method ?? 'GET').toUpperCase();
+    const headers = new Headers(init.headers ?? req?.headers ?? {});
+    let bodyText = null;
+    if (init.body != null) bodyText = typeof init.body === 'string' ? init.body : init.body instanceof URLSearchParams ? init.body.toString() : Buffer.from(init.body).toString('latin1');
+    else if (req) bodyText = await req.text();
+    const body = (() => { try { return JSON.parse(bodyText); } catch { return null; } })();
+    const call = { method, host: url.host, path: url.pathname, query: Object.fromEntries(url.searchParams), headers: Object.fromEntries(headers), body, bodyText };
+    w.calls.push(call);
+    const key = `${method} ${url.host}${url.pathname}`;
+
+    // ---- Google ----
+    if (key === 'POST oauth2.googleapis.com/token') return json(200, { access_token: `tok-${++n}`, expires_in: 3600 });
+    if (url.host === 'gmail.googleapis.com') {
+      if (key.endsWith('/messages/send')) { w.sent.push(body); return json(200, { id: `sent-${++n}` }); }
+      if (key.endsWith('/drafts')) { w.drafts.push(body); return json(200, { id: `draft-${++n}` }); }
+      if (method === 'GET' && url.pathname.endsWith('/messages')) return json(200, { messages: w.inbox.map((m) => ({ id: m.id, threadId: m.threadId })) });
+      const m = /\/messages\/([^/]+)$/.exec(url.pathname);
+      if (m) {
+        const msg = w.inbox.find((x) => x.id === decodeURIComponent(m[1]));
+        return json(200, {
+          id: msg.id, threadId: msg.threadId, snippet: msg.body.slice(0, 80), internalDate: String(Date.parse(msg.date)),
+          payload: { mimeType: 'multipart/alternative', headers: [{ name: 'From', value: msg.from }, { name: 'Subject', value: msg.subject }, { name: 'Message-ID', value: `<${msg.id}@mail>` }],
+            parts: [{ mimeType: 'text/plain', body: { data: b64url(msg.body) } }] },
+        });
+      }
+    }
+    if (url.host === 'www.googleapis.com' && url.pathname.startsWith('/calendar/v3')) {
+      if (url.pathname.endsWith('/calendarList')) return json(200, { items: w.calendars });
+      if (key.endsWith('/calendar/v3/calendars')) { const c = { id: `cal-${++n}`, summary: body.summary }; w.calendars.push(c); return json(200, c); }
+      if (key.endsWith('/freeBusy')) return json(200, { calendars: { primary: { busy: w.busy } } });
+      const ev = /\/calendars\/([^/]+)\/events(?:\/([^/]+))?$/.exec(url.pathname);
+      if (ev) {
+        const k = `${decodeURIComponent(ev[1])}/${ev[2] ?? body?.id}`;
+        if (method === 'PUT') { if (!w.events.has(k)) return json(404, { error: { message: 'Not Found' } }); w.events.set(k, body); return json(200, body); }
+        if (method === 'POST') { w.events.set(k, body); return json(200, body); }
+        if (method === 'DELETE') { if (!w.events.delete(k)) return json(410, { error: { message: 'Gone' } }); return new Response(null, { status: 204 }); }
+      }
+    }
+    if (url.host === 'www.googleapis.com' && url.pathname.startsWith('/drive/v3/files')) {
+      if (method === 'GET') {
+        const name = /name = '([^']+)'/.exec(url.searchParams.get('q'))?.[1];
+        const files = [...w.drive].filter(([, f]) => f.name === name && f.mimeType === 'application/vnd.google-apps.folder').map(([id, f]) => ({ id, name: f.name }));
+        return json(200, { files });
+      }
+      if (method === 'POST') { const id = `drv-${++n}`; w.drive.set(id, { ...body }); return json(200, { id }); }
+    }
+    if (url.host === 'www.googleapis.com' && url.pathname.startsWith('/upload/drive/v3/files')) {
+      if (method === 'POST') {
+        const meta = JSON.parse(/\r\n\r\n(\{.*?\})\r\n--/s.exec(bodyText)[1]);
+        const id = `drv-${++n}`;
+        w.drive.set(id, { ...meta, data: bodyText.split('\r\n\r\n').slice(2).join('\r\n\r\n').replace(/\r\n--yg[0-9a-f]+--$/, '') });
+        return json(200, { id });
+      }
+      if (method === 'PATCH') { const id = url.pathname.split('/').pop(); w.drive.get(id).data = bodyText; return json(200, { id }); }
+    }
+
+    // ---- Numina ----
+    if (url.host === 'api.numina.app') {
+      if (key.endsWith('/v1/contacts') && method === 'POST') return json(201, { id: 'nc-1' });
+      if (key.endsWith('/v1/invoices') && method === 'POST') {
+        const inv = { id: `ni-${w.numina.invoices.length + 1}`, invoice_number: 1001 + w.numina.invoices.length, status: 'sent', type: 'invoice', delivery_status: w.failSend ? 'failed' : 'sent', body, key: headers.get('idempotency-key') };
+        w.numina.invoices.push(inv);
+        return json(201, inv);
+      }
+      const gi = /\/v1\/invoices\/(ni-\d+)$/.exec(url.pathname);
+      if (gi) return json(200, { id: gi[1], invoice_number: 1001, status: w.numina.paid ? 'paid' : 'sent', payment_state: w.numina.paid ? 'paid' : 'open' });
+      if (key.endsWith('/v1/invoices') && method === 'GET') return json(200, { invoices: w.numina.invoices.map(({ id, invoice_number, status, type }) => ({ id, invoice_number, status, type })), has_more: false });
+      if (/\/pdf$/.test(url.pathname)) return new Response('%PDF-1.7 test', { status: 200 });
+      if (key.endsWith('/v1/ledger-entries')) return json(200, { entries: w.numina.ledger, has_more: false });
+      if (key.endsWith('/v1/attachments') && method === 'GET') return json(200, { attachments: [{ id: 'a1', attachment_number: 7, booked_accounting_year: '2026', files: [{ id: 'f1', file_name: 'kvittering.pdf' }] }], has_more: false });
+      if (/\/v1\/attachments\/a1\/files\/f1$/.test(url.pathname)) return new Response('bilagsdata', { status: 200 });
+    }
+
+    // ---- Claude ----
+    if (url.host === 'api.anthropic.com' && url.pathname === '/v1/messages') {
+      const content = body.messages[0].content;
+      const id = [...w.extractions.keys()].find((k) => content.includes(k));
+      const out = w.extractions.get(id) ?? { is_booking_request: false, agency_name: null, contact_name: null, contact_email: null, customer_language: 'en', title: null, date: null, start: null, end: null, pax: null, tour_language: null, meeting_point: null, reference: null, notes: '' };
+      return json(200, { id: `msg_${++n}`, type: 'message', role: 'assistant', model: body.model, content: [{ type: 'text', text: JSON.stringify(out) }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 10, output_tokens: 10 } });
+    }
+    return json(404, { error: { message: `ukendt i test: ${key}` } });
+  };
+  return w;
+}
