@@ -48,6 +48,7 @@ export function world() {
     extractions: new Map(), // mail-id -> booking-udtræk
     failSend: false,
     idTokens: new Map(),
+    pushes: [],
   };
   const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
   let n = 0;
@@ -65,6 +66,10 @@ export function world() {
     w.calls.push(call);
     const key = `${method} ${url.host}${url.pathname}`;
 
+    if (url.host === 'push.example' && method === 'POST') {
+      w.pushes.push({ path: url.pathname, auth: headers.get('authorization') });
+      return new Response(null, { status: url.pathname === '/gone' ? 410 : 201 });
+    }
     // ---- Google ----
     if (key === 'GET oauth2.googleapis.com/tokeninfo') {
       const t = w.idTokens?.get(url.searchParams.get('id_token'));

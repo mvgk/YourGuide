@@ -5,7 +5,8 @@ import { Google, GoogleError } from './google.js';
 import { Numina, NuminaError, invoiceLines, invoiceMemo, invoiceKey, addDays, isPaid } from './numina.js';
 import { buildCalendar } from './ics.js';
 import { startLogin, finishLogin, googleLogin, logoutCookie, sessionUser, safeEqual, GOOGLE_DOMAIN } from './auth.js';
-import { syncTour, conflicts } from './calendar.js';
+import { syncTour, conflicts, resyncAll } from './calendar.js';
+import { NOTIFY_TYPES, getPrefs, setPrefs, notify, nextNotification, subscribe, unsubscribe, deviceCount, scheduled } from './notify.js';
 import { scanInbox } from './inbox.js';
 import { runArchive } from './archive.js';
 
@@ -164,6 +165,10 @@ async function syncPayments(ctx) {
   for (const [invoiceId, tours] of byInvoice) {
     try {
       const inv = await api.getInvoice(invoiceId);
+      const who = (await ctx.repo.customer(tours[0].customerId))?.name ?? '';
+      const label = inv.invoice_number ? `Faktura ${inv.invoice_number}` : 'Faktura';
+      if (isPaid(inv)) await notify(ctx, { type: 'betaling', title: `Betalt: ${label}`, body: who, url: `/#tur=${tours[0].id}`, key: `betalt:${invoiceId}` });
+      else if (inv.is_overdue) await notify(ctx, { type: 'forfalden', title: `Forfalden: ${label}`, body: `${who} · forfald ${inv.due_date ?? ''}`, url: `/#tur=${tours[0].id}`, key: `forfalden:${invoiceId}` });
       const ref = inv.invoice_number ? `Faktura ${inv.invoice_number}` : null;
       for (const t of tours) {
         const next = { ...t, ...(ref ? { invoiceRef: ref } : {}), ...(isPaid(inv) ? { status: 'betalt' } : {}) };
@@ -200,7 +205,14 @@ async function archive(ctx) {
 
 async function inbox(ctx) {
   if (!ctx.google || !ctx.env.MAILBOX) throw new HttpError(400, 'Google er ikke sat op');
-  const info = await scanInbox({ env: ctx.env, repo: ctx.repo, google: ctx.google, onTour: (t) => syncTour(ctx.cal, t) });
+  const info = await scanInbox({
+    env: ctx.env, repo: ctx.repo, google: ctx.google,
+    onTour: async (t) => {
+      await syncTour(ctx.cal, t);
+      const c = await ctx.repo.customer(t.customerId);
+      await notify(ctx, { type: 'ny_forespoergsel', title: `Ny forespørgsel: ${t.title}`, body: [c?.name, t.date, t.pax && `${t.pax} pers.`].filter(Boolean).join(' · '), url: `/#tur=${t.id}`, key: `ny:${t.id}` });
+    },
+  });
   await ctx.repo.updateSync({ lastInboxScan: ctx.now().toISOString(), inboxInfo: info });
   return info;
 }
@@ -211,12 +223,17 @@ export async function cron(ctx) {
   const sync = await ctx.repo.sync();
   const t = ctx.now();
   const step = async (name, fn) => {
-    try { out[name] = await fn(); } catch (err) { out[name] = { error: err.message }; await ctx.repo.updateSync({ lastError: `${name}: ${err.message}` }); }
+    try { out[name] = await fn(); } catch (err) {
+      out[name] = { error: err.message };
+      await ctx.repo.updateSync({ lastError: `${name}: ${err.message}` });
+      await notify(ctx, { type: 'fejl', title: `YourGuide: fejl i ${name}`, body: err.message.slice(0, 200), url: '/', key: `fejl:${name}:${cphDate(t)}` }).catch(() => {});
+    }
   };
   if (ctx.google && ctx.env.MAILBOX) await step('inbox', () => inbox(ctx));
   if (ctx.numina && (!sync.lastPaymentSync || t - new Date(sync.lastPaymentSync) >= PAYMENT_SYNC_MS)) await step('payments', () => syncPayments(ctx));
   const archivedToday = sync.lastArchive && cphDate(new Date(sync.lastArchive)) === cphDate(t);
   if (ctx.google && ctx.env.MAILBOX && !archivedToday && cphHour(t) >= 2) await step('archive', () => archive(ctx));
+  await step('notify', () => scheduled(ctx));
   return out;
 }
 
@@ -232,6 +249,10 @@ async function state(ctx, user) {
     sync: await repo.sync(),
     mails: await repo.openMails(),
     icsToken: await repo.icsToken(),
+    prefs: await getPrefs(repo, user),
+    notifyTypes: Object.fromEntries(Object.entries(NOTIFY_TYPES).map(([k, v]) => [k, v.label])),
+    pushDevices: await deviceCount(repo.db, user),
+    vapidPublicKey: env.VAPID_PUBLIC_KEY ?? null,
     mailbox: env.MAILBOX ?? null,
     numinaConfigured: Boolean(ctx.numina),
     googleConfigured: Boolean(ctx.google && env.MAILBOX),
@@ -274,6 +295,21 @@ async function api(ctx, req, url) {
   if (!user) throw new HttpError(401, 'Log ind');
   if (resource === 'logout' && method === 'POST') return json(200, { ok: true }, { 'Set-Cookie': logoutCookie() });
   if (resource === 'state' && method === 'GET') return json(200, await state(ctx, user));
+  if (resource === 'prefs' && method === 'PUT') return json(200, await setPrefs(repo, user, await readJson(req)));
+  if (resource === 'push') {
+    if (id === 'next' && method === 'GET') return json(200, (await nextNotification(repo.db, user)) ?? { title: 'YourGuide', body: 'Der er nyt i appen.', url: '/' });
+    if (id === 'subscribe' && (method === 'POST' || method === 'DELETE')) {
+      const { endpoint } = await readJson(req);
+      if (!/^https:\/\//.test(endpoint ?? '')) throw new HttpError(400, 'Ugyldigt abonnement');
+      if (method === 'POST') await subscribe(repo.db, user, endpoint); else await unsubscribe(repo.db, user, endpoint);
+      return json(200, { devices: await deviceCount(repo.db, user) });
+    }
+    if (id === 'test' && method === 'POST') {
+      const r = await notify(ctx, { type: 'test', title: 'Test fra YourGuide', body: 'Notifikationer virker på denne enhed.', url: '/', users: [user], force: true });
+      return json(200, r);
+    }
+  }
+  if (resource === 'calendar' && id === 'resync' && method === 'POST') return json(200, await resyncAll(ctx.cal));
 
   if (resource === 'customers') {
     if (method === 'POST' && !id) return json(201, await repo.addCustomer(await readJson(req)));
@@ -386,7 +422,7 @@ async function api(ctx, req, url) {
 async function ics(ctx, url) {
   const m = /^\/cal\/([0-9a-f]+)\.ics$/.exec(url.pathname);
   if (!m || !(await safeEqual(m[1], await ctx.repo.icsToken()))) throw new HttpError(404, 'Findes ikke');
-  const body = buildCalendar({ tours: await ctx.repo.tours(), customers: await ctx.repo.customers(), businessName: (await ctx.repo.settings()).businessName });
+  const body = buildCalendar({ tours: await ctx.repo.tours(), customers: await ctx.repo.customers(), businessName: (await ctx.repo.settings()).businessName, appUrl: ctx.env.APP_URL });
   return new Response(body, { headers: { 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'no-store' } });
 }
 

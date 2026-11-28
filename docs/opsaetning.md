@@ -14,7 +14,9 @@ nøgler ligger i 1Password-boksen **YourGuide** og som miljøvariabler i Claude-
 - **Database:** Cloudflare D1 `yourguide` i Vesteuropa (id `5561a35f-fe7d-4c52-b7f3-58397a917e43`).
 - **Cron:** worker `yourguide-cron` (ingen offentlig URL) kalder `/api/cron` hvert kvarter med `CRON_KEY`.
 - **Hemmeligheder i Pages:** `SESSION_SECRET`, `CRON_KEY` (tilfældige, kun i Cloudflare), `GOOGLE_SA_JSON`,
-  `NUMINA_API_KEY` (virksomheden "YourGuide sandbox", fuld adgang), `ANTHROPIC_API_KEY`.
+  `NUMINA_API_KEY` (virksomheden "YourGuide sandbox", fuld adgang), `ANTHROPIC_API_KEY`,
+  `VAPID_PRIVATE_JWK` (push; findes kun i Cloudflare, den offentlige nøgle står i `wrangler.toml`. Skiftes nøglen,
+  skal hver enhed slå notifikationer til igen).
 - **Testet live 28.11.:** tysk forespørgsel i indbakken → tur med korrekte felter og kalenderpost; Gmail-kladde i tråden;
   fakturakladde i Numina-sandboxen (salgskonto 1030 "Salg til kunder u/moms", ingen momskode, EUR).
 - **Domæne:** yourguide.dk hos Simply.com (registrar og DNS). MX/SPF/DKIM/DMARC til Google, CNAME `app` til Pages.

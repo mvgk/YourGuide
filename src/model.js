@@ -15,6 +15,7 @@ export function defaultSettings() {
     email: '',
     paymentDays: 8,
     invoiceMemo: 'Tak for samarbejdet.',
+    calendarReminderMinutes: 120,
     numina: { salesAccountNumber: null, vatCode: null, bankAccountId: null, mode: 'send' },
   };
 }
@@ -105,6 +106,7 @@ export function cleanSettings(input) {
     email: str(input.email, 200),
     paymentDays: days,
     invoiceMemo: str(input.invoiceMemo, 2000),
+    calendarReminderMinutes: [0, 30, 60, 120, 180, 1440].includes(Number(input.calendarReminderMinutes)) ? Number(input.calendarReminderMinutes) : null,
     numina: {
       salesAccountNumber: num(nu.salesAccountNumber),
       vatCode: str(nu.vatCode, 20) || null,

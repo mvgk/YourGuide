@@ -18,7 +18,9 @@ const nextDay = (date) => {
   return d.toISOString().slice(0, 10);
 };
 
-export function tourEvent(tour, customer, appUrl) {
+export const tourLink = (appUrl, tourId) => `${appUrl ?? ''}/#tur=${tourId}`;
+
+export function tourEvent(tour, customer, appUrl, reminderMinutes = null) {
   const tentative = tour.status === 'forespoergsel';
   const desc = [
     customer && `Kunde: ${customer.name}`,
@@ -27,7 +29,7 @@ export function tourEvent(tour, customer, appUrl) {
     tour.language && `Sprog: ${tour.language}`,
     tour.reference && `Reference: ${tour.reference}`,
     tour.notes,
-    appUrl && `\nÅbn i YourGuide: ${appUrl}`,
+    appUrl && `\nÅbn turen i YourGuide: ${tourLink(appUrl, tour.id)}`,
   ].filter(Boolean).join('\n');
   const when = tour.start
     ? { start: { dateTime: `${tour.date}T${tour.start}:00`, timeZone: TZ }, end: { dateTime: `${tour.date}T${tour.end || plusHours(tour.start, 2)}:00`, timeZone: TZ } }
@@ -39,6 +41,8 @@ export function tourEvent(tour, customer, appUrl) {
     description: desc || undefined,
     status: tentative ? 'tentative' : 'confirmed',
     transparency: 'opaque',
+    source: appUrl ? { title: 'YourGuide', url: tourLink(appUrl, tour.id) } : undefined,
+    reminders: reminderMinutes ? { useDefault: false, overrides: [{ method: 'popup', minutes: reminderMinutes }] } : { useDefault: false },
     ...when,
   };
 }
@@ -57,7 +61,7 @@ export async function syncTour({ google, repo, mailbox, appUrl }, tour, { delete
     if (deleted || tour.status === 'aflyst') {
       await google.deleteEvent(mailbox, cal, eventId(tour.id));
     } else {
-      await google.upsertEvent(mailbox, cal, tourEvent(tour, await repo.customer(tour.customerId), appUrl));
+      await google.upsertEvent(mailbox, cal, tourEvent(tour, await repo.customer(tour.customerId), appUrl, (await repo.settings()).calendarReminderMinutes));
     }
     if ((await repo.sync()).calendarError) await repo.updateSync({ calendarError: null });
   } catch (err) {
@@ -83,4 +87,12 @@ export async function conflicts({ google, repo, mailbox }, { date, start, end, e
     } catch { /* kalenderopslag er kun en hjælp */ }
   }
   return { tours, busy };
+}
+
+// Opdaterer alle ture i kalenderen, fx efter ændret påmindelse eller nyt linkformat.
+export async function resyncAll(cal) {
+  if (!cal.google) return { synced: 0 };
+  const tours = await cal.repo.tours();
+  for (const t of tours) await syncTour(cal, t);
+  return { synced: tours.length };
 }

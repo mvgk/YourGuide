@@ -327,8 +327,16 @@ function renderSettings() {
         <label>Tekst på fakturaen <textarea name="invoiceMemo" placeholder="Fx begrundelse for momsfritagelse eller betalingsoplysninger">${esc(s.invoiceMemo)}</textarea></label>
         ${nu}
       </div>
+      <h2>Kalender</h2>
+      <div class="card">
+        <label>Påmindelse før hver tur <select name="calendarReminderMinutes">
+          ${[['', 'Ingen'], [30, '30 min før'], [60, '1 time før'], [120, '2 timer før'], [180, '3 timer før'], [1440, 'Dagen før']].map(([v, l]) => `<option value="${v}" ${String(s.calendarReminderMinutes ?? '') === String(v) ? 'selected' : ''}>${l}</option>`).join('')}
+        </select></label>
+        <p class="hint">Påmindelsen vises af Google Kalender på telefonen.</p>
+      </div>
       <div class="actions"><button class="primary">Gem opsætning</button></div>
     </form>
+    ${notificationsCard()}
     <h2>Arkiv</h2>
     <div class="card">
       <p class="hint">Hver nat lægges en kopi af bogføringen fra Numina (posteringer, fakturaer som PDF og alle bilag) og af turregistret i mappen "YourGuide arkiv" i ${esc(S.mailbox ?? 'postkassens')} Google Drive.</p>
@@ -338,12 +346,12 @@ function renderSettings() {
         ${S.googleConfigured ? '<button type="button" data-action="archive">Opdater arkiv nu</button>' : ''}
       </div>
     </div>
-    <h2>Kalender</h2>
+    <h2>Kalenderabonnement</h2>
     <div class="card">
       ${S.googleConfigured ? `<p class="hint">Alle ture lægges automatisk i kalenderen "Ture" i ${esc(S.mailbox)} Google Kalender. Ret ture her i appen, ikke i kalenderen.</p>` : ''}
       <p class="hint">Andre kalendere kan abonnere på denne adresse. Den er hemmelig: alle med linket kan se turene.</p>
       <div class="urlbox"><input readonly value="${esc(icsUrl)}" id="ics-url" aria-label="Kalenderadresse"><button data-action="copy-ics">Kopiér</button></div>
-      <div class="actions"><button class="small danger" data-action="rotate-ics">Lav ny adresse</button></div>
+      <div class="actions"><button class="small danger" data-action="rotate-ics">Lav ny adresse</button>${S.googleConfigured ? '<button class="small" data-action="cal-resync">Opdater alle ture i kalenderen</button>' : ''}</div>
     </div>
     <div class="actions" style="align-items:center"><button data-action="logout">Log ud</button><span class="hint">Logget ind som ${esc(S.user)}</span></div>`;
 
@@ -354,6 +362,66 @@ function renderSettings() {
     });
   }
 }
+
+// ---------- Notifikationer ----------
+
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent);
+const swReady = 'serviceWorker' in navigator ? navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready).catch(() => null) : Promise.resolve(null);
+
+function notificationsCard() {
+  const p = S.prefs;
+  let status;
+  if (!S.vapidPublicKey) status = '<p class="hint">Notifikationer er ikke sat op på serveren endnu.</p>';
+  else if (isIOS() && !isStandalone()) status = '<p class="hint">På iPhone virker notifikationer kun, når appen er lagt på hjemmeskærmen: tryk Del → Føj til hjemmeskærm, og åbn appen derfra.</p>';
+  else if (!pushSupported()) status = '<p class="hint">Denne browser understøtter ikke notifikationer.</p>';
+  else status = `<div class="actions" style="margin-top:0;align-items:center">
+      <button type="button" class="small primary" data-action="push-on">Slå til på denne enhed</button>
+      <button type="button" class="small" data-action="push-test">Send test</button>
+      <button type="button" class="small" data-action="push-off">Slå fra på denne enhed</button>
+    </div><p class="hint">${S.pushDevices ? `Slået til på ${S.pushDevices} ${S.pushDevices === 1 ? 'enhed' : 'enheder'}.` : 'Ikke slået til på nogen enheder endnu.'}</p>`;
+  return `
+    <h2>Notifikationer (kun for dig)</h2>
+    <form class="card" data-form="prefs">
+      ${status}
+      ${Object.entries(S.notifyTypes).map(([k, label]) => `<label class="check"><input type="checkbox" name="${k}" ${p.types[k] ? 'checked' : ''}> <span style="color:var(--ink)">${esc(label)}</span></label>`).join('')}
+      <label>"Tur i morgen" sendes kl. <select name="tomorrowHour">${[16, 17, 18, 19, 20, 21].map((h) => `<option value="${h}" ${p.tomorrowHour === h ? 'selected' : ''}>${h}:00</option>`).join('')}</select></label>
+      <div class="actions"><button class="primary">Gem notifikationer</button></div>
+    </form>`;
+}
+
+function urlB64ToBytes(b64) {
+  const s = atob((b64 + '='.repeat((4 - (b64.length % 4)) % 4)).replace(/-/g, '+').replace(/_/g, '/'));
+  return Uint8Array.from(s, (c) => c.charCodeAt(0));
+}
+
+async function pushOn() {
+  if ((await Notification.requestPermission()) !== 'granted') throw new Error('Notifikationer er ikke tilladt. Slå dem til i telefonens indstillinger for appen.');
+  const reg = await swReady;
+  if (!reg) throw new Error('Kunne ikke starte notifikationer i denne browser');
+  const sub = (await reg.pushManager.getSubscription()) ?? await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64ToBytes(S.vapidPublicKey) });
+  await api('POST', 'push/subscribe', { endpoint: sub.endpoint });
+}
+
+async function pushOff() {
+  const reg = await swReady;
+  const sub = await reg?.pushManager.getSubscription();
+  if (sub) {
+    await api('DELETE', 'push/subscribe', { endpoint: sub.endpoint });
+    await sub.unsubscribe();
+  }
+}
+
+// Direkte link til en tur: https://app.yourguide.dk/#tur=<id>
+function openFromHash() {
+  const m = /^#tur=([0-9a-f-]{36})$/.exec(location.hash);
+  if (!m || !S) return;
+  history.replaceState(null, '', location.pathname);
+  const t = S.tours.find((x) => x.id === m[1]);
+  if (t) tourDialog(t); else toast('Turen findes ikke længere');
+}
+window.addEventListener('hashchange', openFromHash);
 
 // ---------- Dialoger ----------
 
@@ -618,6 +686,7 @@ document.addEventListener('submit', (e) => {
       await api('POST', 'login', { email: loginEmail, code: formData(form).code });
       loginEmail = '';
       await reload();
+      openFromHash();
     });
   }
   if (kind === 'tour' || kind === 'customer') {
@@ -633,6 +702,14 @@ document.addEventListener('submit', (e) => {
       dialog.close();
       await reload();
     }, 'Gemt');
+  }
+  if (kind === 'prefs') {
+    const d = new FormData(form);
+    const types = Object.fromEntries(Object.keys(S.notifyTypes).map((k) => [k, d.get(k) === 'on']));
+    return run(async () => {
+      await api('PUT', 'prefs', { types, tomorrowHour: Number(d.get('tomorrowHour')) });
+      await reload();
+    }, 'Notifikationer gemt');
   }
   if (kind === 'invoice-notes') {
     return run(async () => {
@@ -763,7 +840,7 @@ document.addEventListener('click', (e) => {
       const rnd = () => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('');
       const state = rnd();
       const nonce = rnd();
-      sessionStorage.setItem('yg_google', JSON.stringify({ state, nonce }));
+      sessionStorage.setItem('yg_google', JSON.stringify({ state, nonce, after: pendingHash }));
       location.href = `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({
         client_id: authConfig.googleClientId, redirect_uri: `${location.origin}/`, response_type: 'id_token',
         scope: 'openid email', nonce, state, hd: authConfig.googleDomain, prompt: 'select_account',
@@ -797,6 +874,19 @@ document.addEventListener('click', (e) => {
           : action === 'inv-send' ? 'Fakturaen er sendt igen' : 'Opdateret');
       });
     }
+    case 'push-on':
+      el.disabled = true;
+      return run(async () => { await pushOn(); await reload(); }, 'Notifikationer slået til');
+    case 'push-off':
+      return run(async () => { await pushOff(); await reload(); }, 'Notifikationer slået fra på denne enhed');
+    case 'push-test':
+      return run(async () => {
+        const r = await api('POST', 'push/test');
+        toast(r.sent ? 'Testbesked sendt' : 'Ingen enheder at sende til. Slå notifikationer til først.');
+      });
+    case 'cal-resync':
+      el.disabled = true;
+      return run(async () => { const r = await api('POST', 'calendar/resync'); toast(`${r.synced} ture opdateret i kalenderen`); });
     case 'login-back':
       loginEmail = '';
       return renderLogin();
@@ -841,6 +931,7 @@ async function finishGoogleLogin() {
   history.replaceState(null, '', location.pathname);
   let saved = {};
   try { saved = JSON.parse(sessionStorage.getItem('yg_google') ?? '{}'); } catch { /* tom */ }
+  if (saved.after) history.replaceState(null, '', `${location.pathname}${saved.after}`);
   sessionStorage.removeItem('yg_google');
   if (back.has('error')) return toast('Google-login blev afbrudt');
   if (!saved.state || back.get('state') !== saved.state) return toast('Google-login kunne ikke bekræftes. Prøv igen.');
@@ -851,4 +942,6 @@ async function finishGoogleLogin() {
   }
 }
 
-finishGoogleLogin().finally(() => reload().catch(() => render()));
+// Et link til en tur huskes, hvis brugeren først skal logge ind.
+const pendingHash = /^#tur=/.test(location.hash) ? location.hash : '';
+finishGoogleLogin().finally(() => reload().then(openFromHash).catch(() => render()));

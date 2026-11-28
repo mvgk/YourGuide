@@ -58,7 +58,7 @@ function plusHours(time, hours) {
   return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
 }
 
-export function buildCalendar({ tours, customers, businessName = 'YourGuide', now = new Date() }) {
+export function buildCalendar({ tours, customers, businessName = 'YourGuide', now = new Date(), appUrl = null }) {
   const byId = new Map(customers.map((c) => [c.id, c]));
   const stamp = `${now.toISOString().replace(/[-:]/g, '').slice(0, 15)}Z`;
   const lines = [
@@ -94,6 +94,7 @@ export function buildCalendar({ tours, customers, businessName = 'YourGuide', no
     }
     lines.push(`SUMMARY:${esc(summary)}`);
     if (t.meetingPoint) lines.push(`LOCATION:${esc(t.meetingPoint)}`);
+    if (appUrl) lines.push(`URL:${appUrl}/#tur=${t.id}`);
     if (desc) lines.push(`DESCRIPTION:${esc(desc)}`);
     lines.push(`STATUS:${tentative ? 'TENTATIVE' : 'CONFIRMED'}`, 'END:VEVENT');
   }

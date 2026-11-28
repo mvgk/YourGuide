@@ -24,7 +24,7 @@ const call = async (method, path, body, headers = {}) => {
 const count = (pred) => w.calls.filter(pred).length;
 const state = async () => (await call('GET', '/api/state')).json;
 
-before(() => {
+before(async () => {
   w = world();
   globalThis.fetch = w.fetch;
   clock = new Date('2026-06-20T10:00:00Z');
@@ -39,6 +39,9 @@ before(() => {
     ALLOWED_EMAILS: 'eva@yourguide.dk,markus@yourguide.dk',
     APP_URL: 'https://app.yourguide.dk',
   };
+  const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  env.VAPID_PRIVATE_JWK = JSON.stringify(await crypto.subtle.exportKey('jwk', kp.privateKey));
+  env.VAPID_PUBLIC_KEY = Buffer.from(await crypto.subtle.exportKey('raw', kp.publicKey)).toString('base64url');
 });
 after(() => { globalThis.fetch = realFetch; });
 
@@ -278,9 +281,65 @@ test('cron kræver nøgle og kører indbakke, betalinger og arkiv efter tidsplan
   clock = new Date('2026-06-21T00:30:00Z'); // 02:30 dansk tid, nyt døgn
   const r = await call('POST', '/api/cron', null, { 'X-Cron-Key': 'cron-nøgle' });
   assert.equal(r.status, 200);
-  assert.deepEqual(Object.keys(r.json).sort(), ['archive', 'inbox', 'payments']);
+  assert.deepEqual(Object.keys(r.json).sort(), ['archive', 'inbox', 'notify', 'payments']);
   const r2 = await call('POST', '/api/cron', null, { 'X-Cron-Key': 'cron-nøgle' });
-  assert.deepEqual(Object.keys(r2.json), ['inbox'], 'betalinger og arkiv venter til næste gang');
+  assert.deepEqual(Object.keys(r2.json).sort(), ['inbox', 'notify'], 'betalinger og arkiv venter til næste gang');
+});
+
+test('notifikationer: push til tilmeldte enheder, indstillinger, tur i morgen og ingen dubletter', async () => {
+  assert.equal((await call('POST', '/api/push/subscribe', { endpoint: 'http://usikker' })).status, 400);
+  assert.equal((await call('POST', '/api/push/subscribe', { endpoint: 'https://push.example/eva-telefon' })).json.devices, 1);
+  await call('POST', '/api/push/subscribe', { endpoint: 'https://push.example/gone' });
+  const t0 = w.pushes.length;
+  const test1 = await call('POST', '/api/push/test');
+  assert.equal(test1.json.sent, 1, 'den døde enhed tæller ikke');
+  assert.match(w.pushes.at(-1).auth, /^vapid t=.+, k=/);
+  assert.equal((await state()).pushDevices, 1, 'enhed med 410 fjernes');
+  assert.deepEqual((await call('GET', '/api/push/next')).json, { title: 'Test fra YourGuide', body: 'Notifikationer virker på denne enhed.', url: '/' });
+  assert.equal((await call('GET', '/api/push/next')).json.body, 'Der er nyt i appen.', 'køen er tom');
+
+  // Tur i morgen kl. 18 (dansk tid), kun én gang.
+  const c = (await state()).customers[0];
+  const tour = await call('POST', '/api/tours', { customerId: c.id, title: 'Kronborg', date: '2026-06-23', start: '09:00', meetingPoint: 'Helsingør st.', pax: 20, status: 'bekraeftet' });
+  clock = new Date('2026-06-22T15:30:00Z'); // 17:30: for tidligt
+  await call('POST', '/api/cron', null, { 'X-Cron-Key': 'cron-nøgle' });
+  assert.ok(!w.pushes.slice(t0 + 2).length, 'intet før kl. 18');
+  clock = new Date('2026-06-22T16:15:00Z'); // 18:15
+  await call('POST', '/api/cron', null, { 'X-Cron-Key': 'cron-nøgle' });
+  await call('POST', '/api/cron', null, { 'X-Cron-Key': 'cron-nøgle' });
+  const msgs = [];
+  for (let m; (m = (await call('GET', '/api/push/next')).json).title !== 'YourGuide';) msgs.push(m);
+  const tomorrow = msgs.filter((m) => m.title.startsWith('I morgen'));
+  assert.equal(tomorrow.length, 1, 'kun én påmindelse');
+  assert.equal(tomorrow[0].body, 'kl. 09:00 · Helsingør st. · 20 pers. · Nordreisen GmbH');
+  assert.equal(tomorrow[0].url, `/#tur=${tour.json.id}`);
+
+  // Slået fra i indstillinger → intet push.
+  const prefs = (await state()).prefs;
+  await call('PUT', '/api/prefs', { ...prefs, types: { ...prefs.types, klar_til_faktura: false } });
+  assert.equal((await state()).prefs.types.klar_til_faktura, false);
+  const before = w.pushes.length;
+  clock = new Date('2026-06-25T08:00:00Z'); // turen er overstået og ikke faktureret
+  await call('POST', '/api/cron', null, { 'X-Cron-Key': 'cron-nøgle' });
+  const after = [];
+  for (let m; (m = (await call('GET', '/api/push/next')).json).title !== 'YourGuide';) after.push(m.title);
+  assert.ok(!after.some((t) => t.startsWith('Klar til faktura')), 'slået fra');
+  assert.ok(w.pushes.length >= before);
+  await call('DELETE', `/api/tours/${tour.json.id}`);
+});
+
+test('kalender: direkte link til turen og påmindelse fra indstillinger', async () => {
+  const s = await state();
+  await call('PUT', '/api/settings', { ...s.settings, calendarReminderMinutes: 60 });
+  const t = await call('POST', '/api/tours', { customerId: s.customers[0].id, title: 'Link-test', date: '2026-07-01', start: '10:00', status: 'bekraeftet' });
+  const cal = w.calendars.find((x) => x.summary === 'Ture');
+  const ev = w.events.get(`${cal.id}/tur${t.json.id.replace(/-/g, '')}`);
+  assert.match(ev.description, new RegExp(`https://app\\.yourguide\\.dk/#tur=${t.json.id}`));
+  assert.deepEqual(ev.reminders, { useDefault: false, overrides: [{ method: 'popup', minutes: 60 }] });
+  assert.equal(ev.source.url, `https://app.yourguide.dk/#tur=${t.json.id}`);
+  const r = await call('POST', '/api/calendar/resync');
+  assert.ok(r.json.synced >= 1);
+  await call('DELETE', `/api/tours/${t.json.id}`);
 });
 
 test('kalenderfeed (ICS) kræver hemmeligt token', async () => {
@@ -289,6 +348,7 @@ test('kalenderfeed (ICS) kræver hemmeligt token', async () => {
   assert.equal(feed.status, 200);
   assert.match(feed.headers.get('content-type'), /text\/calendar/);
   assert.match(feed.text, /SUMMARY:\(\?\) Byvandring København – Süd-Reisen GmbH \(30 pers\.\)/);
+  assert.match(feed.text, /URL:https:\/\/app\.yourguide\.dk\/#tur=/);
   assert.equal((await call('GET', `/cal/${'0'.repeat(48)}.ics`)).status, 404);
 });
 
