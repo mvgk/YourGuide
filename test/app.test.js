@@ -176,7 +176,8 @@ test('fakturering via Numina og betalingsstatus', async () => {
   assert.equal(inv.status, 200, JSON.stringify(inv.json));
   assert.equal(inv.json.invoiceRef, 'Faktura 1001');
   const sent = w.numina.invoices[0];
-  assert.equal(sent.key, await invoiceKey([tour.id]));
+  assert.equal(sent.key, await invoiceKey([tour.id], sent.body));
+  assert.notEqual(await invoiceKey([tour.id], { ...sent.body, book: false }), sent.key, 'andet indhold giver ny nøgle');
   assert.equal(sent.body.currency, 'EUR');
   assert.equal(sent.body.issue_date, '2026-06-20');
   assert.equal(sent.body.due_date, '2026-07-10');

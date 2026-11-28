@@ -76,7 +76,7 @@ async function createInvoice(ctx, body) {
 
   const issueDate = cphDate(ctx.now());
   const refs = [...new Set(tours.map((t) => t.reference).filter(Boolean))].join(', ').slice(0, 200);
-  const invoice = await api.createInvoice({
+  const invoiceBody = {
     contact_id: contactId,
     issue_date: issueDate,
     due_date: addDays(issueDate, customer.paymentDays ?? s.paymentDays),
@@ -89,7 +89,8 @@ async function createInvoice(ctx, body) {
     ...(s.numina.bankAccountId ? { bank_account_id: s.numina.bankAccountId } : {}),
     book: mode !== 'draft',
     ...(mode === 'send' ? { delivery: customer.ean ? { e_invoice: { number: customer.ean, save_to_contact: true } } : { email: {} } } : {}),
-  }, await invoiceKey(ids));
+  };
+  const invoice = await api.createInvoice(invoiceBody, await invoiceKey(ids, invoiceBody));
 
   const invoiceRef = invoice.invoice_number ? `Faktura ${invoice.invoice_number}` : 'Kladde i Numina';
   for (const t of tours) await repo.saveTour({ ...t, status: 'faktureret', invoiceRef, numinaInvoiceId: invoice.id, invoicedAt: stamp });

@@ -184,9 +184,11 @@ export function addDays(iso, days) {
   return d.toISOString().slice(0, 10);
 }
 
-// Samme sæt ture giver samme nøgle, så et genforsøg efter en timeout ikke laver en faktura mere.
-export async function invoiceKey(tourIds) {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode([...tourIds].sort().join(',')));
+// Samme ture og samme fakturaindhold giver samme nøgle, så et genforsøg efter en timeout ikke laver
+// en faktura mere. Ændres indholdet (fx kladde → bogført, eller ny fakturering efter kreditering),
+// bliver nøglen en anden.
+export async function invoiceKey(tourIds, body = {}) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${[...tourIds].sort().join(',')}|${JSON.stringify(body)}`));
   return `inv-${[...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 40)}`;
 }
 
