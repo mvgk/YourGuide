@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="da">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>YourGuide</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top">
+    <h1 id="brand">YourGuide</h1>
+    <button class="primary" data-action="new-tour" id="new-tour" hidden>+ Ny tur</button>
+  </header>
+  <nav id="nav" hidden>
+    <button data-view="overblik">Overblik</button>
+    <button data-view="ture">Ture</button>
+    <button data-view="faktura">Faktura</button>
+    <button data-view="kunder">Kunder</button>
+    <button data-view="indstillinger">Opsætning</button>
+  </nav>
+  <main id="main"></main>
+  <dialog id="dialog"></dialog>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

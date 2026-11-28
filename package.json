@@ -1,0 +1,12 @@
+{
+  "name": "yourguide",
+  "version": "0.1.0",
+  "description": "Turregister for YourGuide: aftaler, kalender og fakturakladder",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  }
+}
