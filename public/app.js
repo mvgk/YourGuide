@@ -1,6 +1,15 @@
 const $ = (sel, el = document) => el.querySelector(sel);
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const kr = (n) => new Intl.NumberFormat('da-DK', { style: 'currency', currency: 'DKK', maximumFractionDigits: 0 }).format(n || 0);
+const money = (n, cur = 'DKK') => new Intl.NumberFormat('da-DK', { style: 'currency', currency: cur || 'DKK', maximumFractionDigits: 0 }).format(n || 0);
+const tourCurrency = (t) => customer(t.customerId)?.currency || 'DKK';
+// Summer pr. valuta, fx "12.400 kr. + 1.800 €".
+function sums(tours) {
+  const by = new Map();
+  for (const t of tours) by.set(tourCurrency(t), (by.get(tourCurrency(t)) ?? 0) + t.price);
+  if (!by.size) return money(0);
+  return [...by].sort(([a], [b]) => (a === 'DKK' ? -1 : b === 'DKK' ? 1 : a.localeCompare(b))).map(([c, v]) => money(v, c)).join(' + ');
+}
+const fmtTime = (iso) => (iso ? new Date(iso).toLocaleString('da-DK', { dateStyle: 'short', timeStyle: 'short' }) : 'aldrig');
 
 const STATUS = {
   forespoergsel: 'Forespørgsel',
@@ -15,7 +24,7 @@ const EARNED = ['gennemfoert', 'faktureret', 'betalt'];
 let S = null;            // tilstand fra serveren
 let view = 'overblik';
 let filter = { q: '', status: 'aktive' };
-let ecoOptions = null;
+let numinaOptions = null;
 
 const main = $('#main');
 const dialog = $('#dialog');
@@ -103,7 +112,7 @@ function tourRow(t, { action = '' } = {}) {
         ${t.meetingPoint ? `<div class="meta">${esc(t.meetingPoint)}</div>` : ''}
       </div>
       <div class="right">
-        <span class="amount">${esc(kr(t.price))}</span>
+        <span class="amount">${esc(money(t.price, tourCurrency(t)))}</span>
         <span class="badge s-${esc(t.status)}">${esc(STATUS[t.status])}</span>
         ${action}
       </div>
@@ -119,13 +128,12 @@ function quickAction(t) {
 function renderOverview() {
   const now = today();
   const year = now.slice(0, 4);
-  const sum = (list) => list.reduce((a, t) => a + t.price, 0);
   const earned = S.tours.filter((t) => t.date.startsWith(year) && EARNED.includes(t.status));
   const booked = S.tours.filter((t) => t.status === 'bekraeftet' && t.date >= now);
   const ready = invoiceable();
   const outstanding = S.tours.filter((t) => t.status === 'faktureret');
   const upcoming = S.tours.filter((t) => t.date >= now && ['forespoergsel', 'bekraeftet'].includes(t.status)).sort(byDate).slice(0, 8);
-  const stat = (label, list, one, many) => `<div class="stat"><div class="label">${label}</div><div class="value">${esc(kr(sum(list)))}</div><div class="sub">${list.length} ${list.length === 1 ? one : many}</div></div>`;
+  const stat = (label, list, one, many) => `<div class="stat"><div class="label">${label}</div><div class="value">${esc(sums(list))}</div><div class="sub">${list.length} ${list.length === 1 ? one : many}</div></div>`;
 
   main.innerHTML = `
     <div class="stats">
@@ -185,7 +193,11 @@ function renderInvoicing() {
 
   const groupHtml = [...groups].map(([cid, tours]) => {
     const c = customer(cid);
-    const canDraft = S.economicConfigured && c?.economicCustomerNumber;
+    const mode = S.settings.numina.mode;
+    const label = { send: 'Bogfør og send faktura', book: 'Bogfør faktura', draft: 'Opret kladde i Numina' }[mode];
+    const channel = mode !== 'send' ? '' : c?.ean ? `Sendes som e-faktura til EAN ${c.ean}.`
+      : c?.email ? `Sendes på mail til ${c.email}.` : '';
+    const blocked = mode === 'send' && !c?.ean && !c?.email;
     return `
       <form class="card" data-form="invoice">
         <strong>${esc(c?.name ?? 'Ukendt kunde')}</strong>
@@ -197,12 +209,13 @@ function renderInvoicing() {
                 <span><span class="title" style="color:var(--ink);font-size:1rem">${esc(t.title)}</span><br>
                 <span class="meta">${esc(fmtDate(t.date))}${t.reference ? ` · Ref. ${esc(t.reference)}` : ''}</span></span>
               </label>
-              <span class="amount">${esc(kr(t.price))}</span>
+              <span class="amount">${esc(money(t.price, c?.currency))}</span>
             </li>`).join('')}
         </ul>
-        ${S.economicConfigured && !canDraft ? '<div class="warn">Kunden mangler e-conomic kundenummer (sættes under Kunder).</div>' : ''}
+        ${S.numinaConfigured && channel ? `<div class="hint">${esc(channel)}</div>` : ''}
+        ${S.numinaConfigured && blocked ? '<div class="warn">Kunden mangler e-mail eller EAN-nummer (sættes under Kunder).</div>' : ''}
         <div class="actions">
-          ${canDraft ? '<button class="primary" name="mode" value="draft">Opret fakturakladde i e-conomic</button>' : ''}
+          ${S.numinaConfigured ? `<button class="primary" name="mode" value="numina" data-label="${esc(label)}" ${blocked ? 'disabled' : ''}>${esc(label)}</button>` : ''}
           <button name="mode" value="manual">Markér som faktureret</button>
         </div>
       </form>`;
@@ -211,8 +224,11 @@ function renderInvoicing() {
   main.innerHTML = `
     <h2>Klar til faktura</h2>
     ${groupHtml || '<div class="empty">Ingen ture venter på faktura.</div>'}
-    ${S.economicConfigured ? '' : '<p class="hint">e-conomic er ikke tilsluttet endnu, så ture kan kun markeres som faktureret manuelt.</p>'}
+    ${S.numinaConfigured ? '' : '<p class="hint">Numina er ikke tilsluttet endnu, så ture kan kun markeres som faktureret manuelt.</p>'}
     <h2>Faktureret, afventer betaling</h2>
+    ${S.numinaConfigured ? `<div class="actions" style="margin-top:0;align-items:center"><button class="small" data-action="sync">Opdater betalinger</button>
+      <span class="hint">Sidst tjekket ${esc(fmtTime(S.sync.lastPaymentSync))}. Numina matcher indbetalinger fra banken.</span></div>` : ''}
+    ${S.sync.lastError ? `<p class="warn">Seneste fejl fra Numina: ${esc(S.sync.lastError)}</p>` : ''}
     <div class="card">
       ${outstanding.length ? `<ul class="list">${outstanding.map((t) => tourRow(t, {
         action: `<button class="small" data-action="set-status" data-id="${esc(t.id)}" data-status="betalt">Betalt</button>`,
@@ -224,13 +240,13 @@ function renderCustomers() {
   const list = [...S.customers].sort((a, b) => a.name.localeCompare(b.name, 'da'));
   main.innerHTML = `
     <div class="actions"><button data-action="new-customer">+ Ny kunde</button>
-      ${S.economicConfigured ? '<button data-action="import-customers">Hent kunder fra e-conomic</button>' : ''}</div>
+      ${S.numinaConfigured ? '<button data-action="import-customers">Hent kunder fra Numina</button>' : ''}</div>
     <div class="card">
       ${list.length ? `<ul class="list">${list.map((c) => {
         const n = S.tours.filter((t) => t.customerId === c.id).length;
         return `<li class="row clickable" data-action="edit-customer" data-id="${esc(c.id)}">
           <div><div class="title">${esc(c.name)}</div>
-          <div class="meta">${esc([c.contact, c.email, c.city, c.country].filter(Boolean).join(' · '))}</div></div>
+          <div class="meta">${esc([c.contact, c.email, c.city, c.country, c.currency !== 'DKK' ? c.currency : ''].filter(Boolean).join(' · '))}</div></div>
           <div class="right"><span class="meta">${n} ${n === 1 ? 'tur' : 'ture'}</span></div></li>`;
       }).join('')}</ul>` : '<div class="empty">Ingen kunder endnu.</div>'}
     </div>`;
@@ -239,17 +255,17 @@ function renderCustomers() {
 function renderSettings() {
   const s = S.settings;
   const icsUrl = `${location.origin}/cal/${S.icsToken}.ics`;
-  const opt = (items, selected) => `<option value="">Vælg…</option>${items.map((i) => `<option value="${esc(i.number)}" ${String(i.number) === String(selected ?? '') ? 'selected' : ''}>${esc(i.number)} – ${esc(i.name)}</option>`).join('')}`;
-  const eco = !S.economicConfigured
-    ? '<p class="hint">e-conomic er ikke tilsluttet. Sæt de to tokens som miljøvariabler på serveren (se README), så kan fakturakladder oprettes herfra.</p>'
-    : !ecoOptions ? '<p class="hint">Henter valgmuligheder fra e-conomic…</p>'
-    : `<p class="hint">Bruges når der oprettes fakturakladder. Kundens egne betalingsbetingelser og momszone i e-conomic har forrang.</p>
-       <label>Vare (fakturalinjens vare) <select name="productNumber">${opt(ecoOptions.products, s.economic.productNumber)}</select></label>
-       <label>Fakturalayout <select name="layoutNumber">${opt(ecoOptions.layouts, s.economic.layoutNumber)}</select></label>
-       <div class="grid2">
-         <label>Betalingsbetingelse (reserve) <select name="paymentTermsNumber">${opt(ecoOptions.paymentTerms, s.economic.paymentTermsNumber)}</select></label>
-         <label>Momszone (reserve) <select name="vatZoneNumber">${opt(ecoOptions.vatZones, s.economic.vatZoneNumber)}</select></label>
-       </div>`;
+  const opt = (items, selected, first = 'Vælg…') => `<option value="">${esc(first)}</option>${items.map((i) => `<option value="${esc(i.number)}" ${String(i.number) === String(selected ?? '') ? 'selected' : ''}>${esc(i.number)} – ${esc(i.name)}</option>`).join('')}`;
+  const modes = [['send', 'Bogfør og send til kunden'], ['book', 'Bogfør, men send selv fra Numina'], ['draft', 'Kun kladde – godkend i Numina']];
+  const nu = !S.numinaConfigured
+    ? '<p class="hint">Numina er ikke tilsluttet. Sæt <code>NUMINA_API_KEY</code> på serveren (se README), så kan fakturaer bogføres og sendes herfra.</p>'
+    : !numinaOptions ? '<p class="hint">Henter kontoplan og momskoder fra Numina…</p>'
+    : `<label>Salgskonto <select name="salesAccountNumber" required>${opt(numinaOptions.salesAccounts, s.numina.salesAccountNumber)}</select></label>
+       <label>Momskode <select name="vatCode">${opt(numinaOptions.vatCodes, s.numina.vatCode, 'Ingen moms (momsfritaget)')}</select></label>
+       <label>Bankkonto på fakturaen <select name="bankAccountId">${opt(numinaOptions.bankAccounts, s.numina.bankAccountId, 'Numinas standardkonto')}</select></label>
+       <label>Ved fakturering <select name="mode">${modes.map(([k, v]) => `<option value="${k}" ${k === s.numina.mode ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+       <p class="hint">En bogført faktura er endelig i Numina og kan kun rettes med en kreditnota.</p>`;
+  const info = S.sync.archiveInfo;
 
   main.innerHTML = `
     <form data-form="settings">
@@ -262,10 +278,23 @@ function renderSettings() {
           <label>E-mail <input name="email" type="email" value="${esc(s.email)}"></label>
         </div>
       </div>
-      <h2>e-conomic</h2>
-      <div class="card">${eco}</div>
+      <h2>Faktura</h2>
+      <div class="card">
+        <label>Betalingsfrist (dage) <input type="number" name="paymentDays" min="0" max="365" inputmode="numeric" value="${esc(s.paymentDays)}" required></label>
+        <label>Tekst på fakturaen <textarea name="invoiceMemo" placeholder="Fx begrundelse for momsfritagelse eller betalingsoplysninger">${esc(s.invoiceMemo)}</textarea></label>
+        ${nu}
+      </div>
       <div class="actions"><button class="primary">Gem opsætning</button></div>
     </form>
+    <h2>Arkiv</h2>
+    <div class="card">
+      <p class="hint">Hver nat hentes en kopi af bogføringen fra Numina: posteringer, fakturaer som PDF og alle bilag. Download den jævnligt og læg den et andet sted, fx i OneDrive eller iCloud, så den ikke kun ligger på serveren.</p>
+      <p class="hint">Sidst hentet: ${esc(fmtTime(S.sync.lastArchive))}${info ? ` · ${info.posteringer} posteringer, ${info.fakturaer} fakturaer` : ''}</p>
+      <div class="actions">
+        <a class="btn" href="/api/archive.zip">Download arkiv (zip)</a>
+        ${S.numinaConfigured ? '<button type="button" data-action="archive">Hent fra Numina nu</button>' : ''}
+      </div>
+    </div>
     <h2>Kalender</h2>
     <div class="card">
       <p class="hint">Abonnér på denne adresse i Outlook, Google eller Apple Kalender, så vises alle ture automatisk. Adressen er hemmelig: alle med linket kan se turene.</p>
@@ -274,9 +303,9 @@ function renderSettings() {
     </div>
     <div class="actions"><button data-action="logout">Log ud</button></div>`;
 
-  if (S.economicConfigured && !ecoOptions) {
+  if (S.numinaConfigured && !numinaOptions) {
     run(async () => {
-      ecoOptions = await api('GET', 'economic/options');
+      numinaOptions = await api('GET', 'numina/options');
       if (view === 'indstillinger') renderSettings();
     });
   }
@@ -314,7 +343,7 @@ function tourDialog(t) {
         <label>Deltagere <input type="number" name="pax" min="0" inputmode="numeric" value="${esc(t.pax)}"></label>
         <label>Sprog <input name="language" value="${esc(t.language)}" placeholder="Tysk" list="langs"></label>
         <datalist id="langs">${Object.keys(LANG_NAMES).map((l) => `<option value="${l[0].toUpperCase()}${l.slice(1)}">`).join('')}</datalist>
-        <label>Pris (kr.) <input type="number" name="price" min="0" step="0.01" inputmode="decimal" value="${esc(t.price ?? '')}"></label>
+        <label>Pris <input type="number" name="price" min="0" step="0.01" inputmode="decimal" value="${esc(t.price ?? '')}"></label>
       </div>
       <div class="grid2">
         <label>Kundens reference <input name="reference" value="${esc(t.reference)}" placeholder="Bookingnr."></label>
@@ -356,8 +385,13 @@ function customerDialog(c) {
       </div>
       <div class="grid2">
         <label>CVR / USt-IdNr. <input name="cvr" value="${esc(c.cvr)}"></label>
-        <label>e-conomic kundenr. <input type="number" name="economicCustomerNumber" min="1" inputmode="numeric" value="${esc(c.economicCustomerNumber)}"></label>
+        <label>EAN (e-faktura) <input name="ean" inputmode="numeric" pattern="[0-9]{13}" value="${esc(c.ean)}" placeholder="13 cifre, kun hvis de kræver det"></label>
+        <label>Valuta <select name="currency">
+          ${['DKK', 'EUR', 'SEK', 'NOK', 'USD', 'GBP'].map((k) => `<option ${k === (c.currency ?? 'DKK') ? 'selected' : ''}>${k}</option>`).join('')}
+        </select></label>
+        <label>Betalingsfrist (dage) <input type="number" name="paymentDays" min="0" max="365" inputmode="numeric" value="${esc(c.paymentDays)}" placeholder="Standard"></label>
       </div>
+      <p class="hint">Turpriser for kunden angives i kundens valuta.</p>
       <label>Noter <textarea name="notes">${esc(c.notes)}</textarea></label>
       <div class="actions">
         <button class="primary">Gem</button>
@@ -409,7 +443,7 @@ function confirmationText(t) {
     [L.meet, t.meetingPoint],
     [L.pax, t.pax ? `${t.pax} ${m.pax}` : ''],
     [L.lang, langName(t.language, c?.language)],
-    [L.price, t.price ? `DKK ${new Intl.NumberFormat(m.locale, { minimumFractionDigits: 2 }).format(t.price)}` : ''],
+    [L.price, t.price ? `${c?.currency || 'DKK'} ${new Intl.NumberFormat(m.locale, { minimumFractionDigits: 2 }).format(t.price)}` : ''],
     [L.ref, t.reference],
   ].filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`);
   const body = [
@@ -460,14 +494,19 @@ document.addEventListener('submit', (e) => {
   }
   if (kind === 'invoice') {
     const tourIds = [...form.querySelectorAll('input[name=tour]:checked')].map((i) => i.value);
-    const manual = e.submitter?.value !== 'draft';
+    const manual = e.submitter?.value !== 'numina';
     if (!tourIds.length) return toast('Vælg mindst én tur');
-    if (manual && !confirm('Markér de valgte ture som faktureret uden at oprette en kladde i e-conomic?')) return undefined;
+    const question = manual
+      ? 'Markér de valgte ture som faktureret uden at lave en faktura i Numina?'
+      : S.settings.numina.mode === 'draft'
+        ? `Opret en fakturakladde i Numina for ${tourIds.length} ${tourIds.length === 1 ? 'tur' : 'ture'}?`
+        : `${e.submitter.dataset.label} for ${tourIds.length} ${tourIds.length === 1 ? 'tur' : 'ture'}? En bogført faktura kan ikke slettes, kun krediteres.`;
+    if (!confirm(question)) return undefined;
     e.submitter.disabled = true;
     return run(async () => {
       try {
-        const { invoiceRef } = await api('POST', 'invoices', { tourIds, manual });
-        toast(invoiceRef ? `${invoiceRef} oprettet i e-conomic` : 'Markeret som faktureret');
+        const { invoiceRef, warning } = await api('POST', 'invoices', { tourIds, manual });
+        toast(warning || (invoiceRef ? `${invoiceRef} oprettet i Numina` : 'Markeret som faktureret'));
       } finally {
         await reload();
       }
@@ -475,11 +514,11 @@ document.addEventListener('submit', (e) => {
   }
   if (kind === 'settings') {
     const d = formData(form);
-    const economic = ecoOptions
-      ? { productNumber: d.productNumber, layoutNumber: d.layoutNumber, paymentTermsNumber: d.paymentTermsNumber, vatZoneNumber: d.vatZoneNumber }
-      : S.settings.economic;
+    const numina = numinaOptions
+      ? { salesAccountNumber: d.salesAccountNumber, vatCode: d.vatCode, bankAccountId: d.bankAccountId, mode: d.mode }
+      : S.settings.numina;
     return run(async () => {
-      await api('PUT', 'settings', { ...d, economic });
+      await api('PUT', 'settings', { ...d, numina });
       await reload();
     }, 'Opsætning gemt');
   }
@@ -522,9 +561,24 @@ document.addEventListener('click', (e) => {
     }
     case 'import-customers':
       return run(async () => {
-        const { added } = await api('POST', 'economic/import-customers');
+        const { added } = await api('POST', 'numina/import-customers');
         await reload();
-        toast(added ? `${added} kunder hentet` : 'Ingen nye kunder i e-conomic');
+        toast(added ? `${added} kunder hentet` : 'Ingen nye kunder i Numina');
+      });
+    case 'sync':
+      el.disabled = true;
+      return run(async () => {
+        const { paid, errors } = await api('POST', 'numina/sync');
+        await reload();
+        toast(errors.length ? `Fejl: ${errors[0]}` : paid ? `${paid} ${paid === 1 ? 'tur' : 'ture'} betalt` : 'Ingen nye betalinger');
+      });
+    case 'archive':
+      el.disabled = true;
+      toast('Henter arkiv fra Numina…');
+      return run(async () => {
+        const info = await api('POST', 'numina/archive');
+        await reload();
+        toast(`Arkiv opdateret: ${info.nyePdf} nye fakturaer, ${info.nyeBilag} nye bilag`);
       });
     case 'copy-mail': return run(() => navigator.clipboard.writeText($('#mail-body').textContent), 'Kopieret');
     case 'copy-ics': return run(() => navigator.clipboard.writeText($('#ics-url').value), 'Kopieret');
