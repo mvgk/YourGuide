@@ -8,6 +8,8 @@ compatibility_flags = ["nodejs_compat"]
 MAILBOX = "eva@yourguide.dk"
 ALLOWED_EMAILS = "eva@yourguide.dk,markus@yourguide.dk"
 APP_URL = "https://app.yourguide.dk"
+# OAuth-klient til "Log ind med Google" (offentligt id, ikke hemmeligt). Tomt = knappen skjules.
+GOOGLE_CLIENT_ID = ""
 
 [[d1_databases]]
 binding = "DB"

@@ -71,3 +71,6 @@ a.small { padding: 5px 10px; font-size: .875rem; }
 fieldset.extras { border: 1px solid var(--line); border-radius: 8px; margin: 12px 0 0; padding: 4px 10px 10px; }
 fieldset.extras legend { font-size: .8125rem; color: var(--muted); padding: 0 4px; }
 .extra { display: grid; grid-template-columns: 1fr 110px; gap: 8px; margin-top: 8px; }
+button.google { width: 100%; margin-top: 8px; font-weight: 600; }
+.or { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: .8125rem; margin: 16px 0 4px; }
+.or::before, .or::after { content: ""; flex: 1; border-top: 1px solid var(--line); }

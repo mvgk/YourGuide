@@ -42,9 +42,34 @@ export async function finishLogin({ env, repo, email, code, secure, now = Date.n
     return null;
   }
   await repo.clearLoginCode(email);
+  return sessionCookie(env, email, secure, now);
+}
+
+export async function sessionCookie(env, email, secure, now = Date.now()) {
   const exp = Math.floor(now / 1000) + SESSION_DAYS * 86400;
   const payload = `${exp}.${btoa(email)}`;
   return `${COOKIE}=${payload}.${await hmac(env.SESSION_SECRET, payload)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_DAYS * 86400}${secure ? '; Secure' : ''}`;
+}
+
+export const GOOGLE_DOMAIN = 'yourguide.dk';
+
+// "Log ind med Google": ID-tokenet fra Googles redirect tjekkes hos Google (tokeninfo),
+// og skal være til vores klient-id, have en bekræftet adresse i domænet og bære den nonce,
+// browseren lavede, før den sendte brugeren til Google.
+export async function googleLogin({ env, credential, nonce, secure }) {
+  if (!env.GOOGLE_CLIENT_ID || !credential || !nonce) return null;
+  const res = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`);
+  if (!res.ok) return null;
+  const info = await res.json();
+  const ok = info.aud === env.GOOGLE_CLIENT_ID
+    && ['accounts.google.com', 'https://accounts.google.com'].includes(info.iss)
+    && String(info.email_verified) === 'true'
+    && info.hd === GOOGLE_DOMAIN
+    && info.nonce === nonce
+    && Number(info.exp) * 1000 > Date.now();
+  const email = String(info.email ?? '').toLowerCase();
+  if (!ok || !allowedEmails(env).includes(email)) return null;
+  return sessionCookie(env, email, secure);
 }
 
 export const logoutCookie = () => `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;

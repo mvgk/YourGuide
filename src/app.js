@@ -4,7 +4,7 @@ import { ValidationError, INVOICEABLE, cleanSettings, cphDate, cphHour } from '.
 import { Google, GoogleError } from './google.js';
 import { Numina, NuminaError, invoiceLines, invoiceMemo, invoiceKey, addDays, isPaid } from './numina.js';
 import { buildCalendar } from './ics.js';
-import { startLogin, finishLogin, logoutCookie, sessionUser, safeEqual } from './auth.js';
+import { startLogin, finishLogin, googleLogin, logoutCookie, sessionUser, safeEqual, GOOGLE_DOMAIN } from './auth.js';
 import { syncTour, conflicts } from './calendar.js';
 import { scanInbox } from './inbox.js';
 import { runArchive } from './archive.js';
@@ -194,6 +194,15 @@ async function api(ctx, req, url) {
   if (resource === 'cron' && method === 'POST') {
     if (!env.CRON_KEY || !(await safeEqual(req.headers.get('x-cron-key') ?? '', env.CRON_KEY))) throw new HttpError(401, 'Forkert nøgle');
     return json(200, await cron(ctx));
+  }
+  if (resource === 'auth' && id === 'config' && method === 'GET') {
+    return json(200, { googleClientId: env.GOOGLE_CLIENT_ID || null, googleDomain: GOOGLE_DOMAIN });
+  }
+  if (resource === 'auth' && id === 'google' && method === 'POST') {
+    const body = await readJson(req);
+    const cookie = await googleLogin({ env, credential: body.credential, nonce: body.nonce, secure });
+    if (!cookie) throw new HttpError(401, 'Google-login kunne ikke bekræftes. Brug en @yourguide.dk-konto med adgang.');
+    return json(200, { ok: true }, { 'Set-Cookie': cookie });
   }
   if (resource === 'login' && method === 'POST') {
     const body = await readJson(req);

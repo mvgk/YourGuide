@@ -47,6 +47,7 @@ export function world() {
     numina: { paid: false, invoices: [], ledger: [{ id: 'le-1', date: '2026-06-20', entry_number: 1, account_number: 1000, text: 'Faktura 1001', amount: -320, currency: 'EUR' }] },
     extractions: new Map(), // mail-id -> booking-udtræk
     failSend: false,
+    idTokens: new Map(),
   };
   const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
   let n = 0;
@@ -65,6 +66,10 @@ export function world() {
     const key = `${method} ${url.host}${url.pathname}`;
 
     // ---- Google ----
+    if (key === 'GET oauth2.googleapis.com/tokeninfo') {
+      const t = w.idTokens?.get(url.searchParams.get('id_token'));
+      return t ? json(200, t) : json(400, { error: 'invalid_token' });
+    }
     if (key === 'POST oauth2.googleapis.com/token') return json(200, { access_token: `tok-${++n}`, expires_in: 3600 });
     if (url.host === 'gmail.googleapis.com') {
       if (key.endsWith('/messages/send')) { w.sent.push(body); return json(200, { id: `sent-${++n}` }); }

@@ -57,7 +57,7 @@ async function api(method, path, body) {
     body: body ? JSON.stringify(body) : undefined,
   });
   const json = await res.json().catch(() => ({}));
-  if (res.status === 401 && path !== 'login') {
+  if (res.status === 401 && !['login', 'auth/google'].includes(path)) {
     S = null;
     render();
     throw new Error('Log ind igen');
@@ -95,7 +95,15 @@ function render() {
 }
 
 let loginEmail = '';
+let authConfig = null;
+const googleButton = () => (authConfig?.googleClientId ? `
+      <button type="button" class="google" data-action="google-login">Log ind med Google</button>
+      <div class="or"><span>eller få en kode på mail</span></div>` : '');
+
 function renderLogin() {
+  if (!authConfig) {
+    fetch('/api/auth/config').then((r) => r.json()).then((c) => { authConfig = c; if (!S) renderLogin(); }).catch(() => { authConfig = {}; });
+  }
   main.innerHTML = loginEmail ? `
     <form class="card login" data-form="login-code">
       <h2>Tjek din mail</h2>
@@ -105,6 +113,7 @@ function renderLogin() {
     </form>` : `
     <form class="card login" data-form="login">
       <h2>Log ind</h2>
+      ${googleButton()}
       <label>Din mail <input type="email" name="email" autocomplete="email" placeholder="navn@yourguide.dk" required autofocus></label>
       <div class="actions"><button class="primary">Send kode</button></div>
     </form>`;
@@ -693,6 +702,18 @@ document.addEventListener('click', (e) => {
         window.open(r.url, '_blank', 'noopener');
       });
     }
+    case 'google-login': {
+      // Googles redirect-flow virker også i appen på hjemmeskærmen (ingen popup).
+      const rnd = () => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('');
+      const state = rnd();
+      const nonce = rnd();
+      sessionStorage.setItem('yg_google', JSON.stringify({ state, nonce }));
+      location.href = `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({
+        client_id: authConfig.googleClientId, redirect_uri: `${location.origin}/`, response_type: 'id_token',
+        scope: 'openid email', nonce, state, hd: authConfig.googleDomain, prompt: 'select_account',
+      })}`;
+      return undefined;
+    }
     case 'login-back':
       loginEmail = '';
       return renderLogin();
@@ -730,4 +751,21 @@ document.addEventListener('change', (e) => {
   renderTours();
 });
 
-reload().catch(() => render());
+// Tilbage fra Google: id-token og state ligger i adressens #-del.
+async function finishGoogleLogin() {
+  const back = new URLSearchParams(location.hash.slice(1));
+  if (!back.has('id_token') && !back.has('error')) return;
+  history.replaceState(null, '', location.pathname);
+  let saved = {};
+  try { saved = JSON.parse(sessionStorage.getItem('yg_google') ?? '{}'); } catch { /* tom */ }
+  sessionStorage.removeItem('yg_google');
+  if (back.has('error')) return toast('Google-login blev afbrudt');
+  if (!saved.state || back.get('state') !== saved.state) return toast('Google-login kunne ikke bekræftes. Prøv igen.');
+  try {
+    await api('POST', 'auth/google', { credential: back.get('id_token'), nonce: saved.nonce });
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+finishGoogleLogin().finally(() => reload().catch(() => render()));

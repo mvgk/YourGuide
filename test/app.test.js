@@ -65,6 +65,29 @@ test('login med engangskode sendt via Gmail', async () => {
   assert.equal((await call('GET', '/api/state', null, { Cookie: cookie.replace(/.$/, (c) => (c === 'a' ? 'b' : 'a')) })).status, 401, 'manipuleret cookie afvises');
 });
 
+test('Google-login: kun vores klient, vores domæne, tilladte adresser og korrekt nonce', async () => {
+  const saved = cookie;
+  cookie = null;
+  env.GOOGLE_CLIENT_ID = 'klient.apps.googleusercontent.com';
+  assert.deepEqual((await call('GET', '/api/auth/config')).json, { googleClientId: 'klient.apps.googleusercontent.com', googleDomain: 'yourguide.dk' });
+  const good = { aud: env.GOOGLE_CLIENT_ID, iss: 'https://accounts.google.com', email: 'Markus@yourguide.dk', email_verified: 'true', hd: 'yourguide.dk', nonce: 'n1', exp: String(Math.floor(Date.now() / 1000) + 600) };
+  w.idTokens.set('ok', good);
+  w.idTokens.set('fremmed-klient', { ...good, aud: 'anden' });
+  w.idTokens.set('fremmed-domæne', { ...good, hd: 'gmail.com' });
+  w.idTokens.set('ikke-tilladt', { ...good, email: 'gæst@yourguide.dk' });
+  for (const t of ['fremmed-klient', 'fremmed-domæne', 'ikke-tilladt', 'ukendt']) {
+    assert.equal((await call('POST', '/api/auth/google', { credential: t, nonce: 'n1' })).status, 401, t);
+  }
+  assert.equal((await call('POST', '/api/auth/google', { credential: 'ok', nonce: 'forkert' })).status, 401, 'nonce skal passe');
+  const r = await call('POST', '/api/auth/google', { credential: 'ok', nonce: 'n1' });
+  assert.equal(r.status, 200);
+  cookie = r.headers.get('set-cookie').split(';')[0];
+  assert.equal((await state()).user, 'markus@yourguide.dk');
+  delete env.GOOGLE_CLIENT_ID;
+  assert.equal((await call('POST', '/api/auth/google', { credential: 'ok', nonce: 'n1' })).status, 401, 'slået fra uden klient-id');
+  cookie = saved;
+});
+
 test('ture spejles til kalenderen "Ture" og fjernes igen', async () => {
   const c = await call('POST', '/api/customers', { name: 'Nordreisen GmbH', language: 'de', currency: 'eur', email: 'Buchung@Nordreisen.de', country: 'Tyskland', cvr: 'DE811234567' });
   assert.equal(c.status, 201);
