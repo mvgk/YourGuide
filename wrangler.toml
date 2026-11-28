@@ -9,7 +9,7 @@ MAILBOX = "eva@yourguide.dk"
 ALLOWED_EMAILS = "eva@yourguide.dk,markus@yourguide.dk"
 APP_URL = "https://app.yourguide.dk"
 # OAuth-klient til "Log ind med Google" (offentligt id, ikke hemmeligt). Tomt = knappen skjules.
-GOOGLE_CLIENT_ID = ""
+GOOGLE_CLIENT_ID = "345093293206-larpf9b91bv3hq7jsul4t68qipbim6fu.apps.googleusercontent.com"
 
 [[d1_databases]]
 binding = "DB"
