@@ -159,23 +159,24 @@ export function countryCode(country) {
   return COUNTRIES[c] ?? null;
 }
 
-const LINE_TEXT = {
-  da: { pers: 'pers.', ref: 'Ref.' },
-  en: { pers: 'persons', ref: 'Ref.' },
-  de: { pers: 'Pers.', ref: 'Ref.' },
-};
+const shortDate = (iso) => `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(2, 4)}`;
 
-const dkDate = (iso) => `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)}`;
+// Som på Evas egne fakturaer: "14.09.26, Møn og Skovtårnet" og tillæg (diæt, rejseudgifter)
+// som egne linjer under turen.
+export function invoiceLines(tour) {
+  return [
+    { description: `${shortDate(tour.date)}, ${tour.title}`, quantity: 1, unit_price: tour.price },
+    ...(tour.extras ?? []).map((x) => ({ description: x.text, quantity: 1, unit_price: x.price })),
+  ];
+}
 
-export function invoiceLine(tour, language = 'da') {
-  const L = LINE_TEXT[language] ?? LINE_TEXT.da;
-  const time = tour.start ? `, ${tour.start}${tour.end ? `–${tour.end}` : ''}` : '';
-  const parts = [
-    `${tour.title}, ${dkDate(tour.date)}${time}`,
-    tour.pax ? `${tour.pax} ${L.pers}` : '',
-    tour.reference ? `${L.ref} ${tour.reference}` : '',
-  ].filter(Boolean);
-  return { description: parts.join(' · '), quantity: 1, unit_price: tour.price };
+// Overskrift på fakturaen, fx "Guidede ture for Bohr, NT Ref. #137111" og "Guide Eva Diekmann".
+export function invoiceMemo(tours, { guideName = '', extra = '' } = {}) {
+  const uniq = (xs) => [...new Set(xs.filter(Boolean))];
+  const groups = uniq(tours.map((t) => t.group));
+  const refs = uniq(tours.map((t) => t.reference));
+  const head = `Guidede ${tours.length === 1 ? 'tur' : 'ture'}${groups.length ? ` for ${groups.join(', ')}` : ''}${refs.length ? `, Ref. ${refs.join(', ')}` : ''}`;
+  return [head, guideName && `Guide ${guideName}`, extra].filter(Boolean).join('\n').slice(0, 2000);
 }
 
 export function addDays(iso, days) {

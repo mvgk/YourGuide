@@ -68,3 +68,6 @@ pre.mail { white-space: pre-wrap; font: inherit; background: var(--bg); border: 
 #conflicts:empty { display: none; }
 #conflicts { margin-top: 8px; }
 a.small { padding: 5px 10px; font-size: .875rem; }
+fieldset.extras { border: 1px solid var(--line); border-radius: 8px; margin: 12px 0 0; padding: 4px 10px 10px; }
+fieldset.extras legend { font-size: .8125rem; color: var(--muted); padding: 0 4px; }
+.extra { display: grid; grid-template-columns: 1fr 110px; gap: 8px; margin-top: 8px; }

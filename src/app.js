@@ -2,7 +2,7 @@
 import { Repo } from './db.js';
 import { ValidationError, INVOICEABLE, cleanSettings, cphDate, cphHour } from './model.js';
 import { Google, GoogleError } from './google.js';
-import { Numina, NuminaError, invoiceLine, invoiceKey, addDays, isPaid } from './numina.js';
+import { Numina, NuminaError, invoiceLines, invoiceMemo, invoiceKey, addDays, isPaid } from './numina.js';
 import { buildCalendar } from './ics.js';
 import { startLogin, finishLogin, logoutCookie, sessionUser, safeEqual } from './auth.js';
 import { syncTour, conflicts } from './calendar.js';
@@ -83,8 +83,8 @@ async function createInvoice(ctx, body) {
     currency: customer.currency || 'DKK',
     sales_account_number: s.numina.salesAccountNumber,
     // null betyder ingen moms; det skal sendes eksplicit, ellers bruges kontoens standardkode.
-    items: tours.map((t) => ({ ...invoiceLine(t, customer.language), vat_code: s.numina.vatCode })),
-    ...(s.invoiceMemo ? { memo: s.invoiceMemo } : {}),
+    items: tours.flatMap((t) => invoiceLines(t)).map((l) => ({ ...l, vat_code: s.numina.vatCode })),
+    memo: invoiceMemo(tours, { guideName: s.senderName, extra: s.invoiceMemo }),
     ...(refs ? { order_reference: refs } : {}),
     ...(s.numina.bankAccountId ? { bank_account_id: s.numina.bankAccountId } : {}),
     book: mode !== 'draft',

@@ -13,8 +13,8 @@ export function defaultSettings() {
     senderName: '',
     phone: '',
     email: '',
-    paymentDays: 14,
-    invoiceMemo: '',
+    paymentDays: 8,
+    invoiceMemo: 'Tak for samarbejdet.',
     numina: { salesAccountNumber: null, vatCode: null, bankAccountId: null, mode: 'send' },
   };
 }
@@ -69,6 +69,15 @@ export function cleanTour(input, customerExists) {
   if (pax != null && !(Number.isInteger(pax) && pax >= 0)) throw new ValidationError('Ugyldigt antal deltagere');
   const title = str(input.title, 200);
   if (!title) throw new ValidationError('Turen skal have en titel');
+  const extras = (Array.isArray(input.extras) ? input.extras : [])
+    .map((x) => ({ text: str(x?.text, 100), price: x?.price === '' || x?.price == null ? NaN : Number(x.price) }))
+    .filter((x) => x.text || Number.isFinite(x.price));
+  if (extras.length > 10) throw new ValidationError('Højst 10 tillæg pr. tur');
+  for (const x of extras) {
+    if (!x.text) throw new ValidationError('Tillæg skal have en tekst');
+    if (!(Number.isFinite(x.price) && x.price >= 0)) throw new ValidationError(`Ugyldig pris på tillægget "${x.text}"`);
+    x.price = Math.round(x.price * 100) / 100;
+  }
   return {
     customerId: input.customerId,
     date, start, end, title,
@@ -77,6 +86,8 @@ export function cleanTour(input, customerExists) {
     language: str(input.language, 60),
     price: Math.round(price * 100) / 100,
     reference: str(input.reference, 200),
+    group: str(input.group, 100),
+    extras,
     notes: str(input.notes, 4000),
     status: STATUSES.includes(input.status) ? input.status : 'forespoergsel',
   };

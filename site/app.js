@@ -3,9 +3,10 @@ const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const money = (n, cur = 'DKK') => new Intl.NumberFormat('da-DK', { style: 'currency', currency: cur || 'DKK', maximumFractionDigits: 0 }).format(n || 0);
 const tourCurrency = (t) => customer(t.customerId)?.currency || 'DKK';
 // Summer pr. valuta, fx "12.400 kr. + 1.800 €".
+const tourTotal = (t) => t.price + (t.extras ?? []).reduce((a, x) => a + x.price, 0);
 function sums(tours) {
   const by = new Map();
-  for (const t of tours) by.set(tourCurrency(t), (by.get(tourCurrency(t)) ?? 0) + t.price);
+  for (const t of tours) by.set(tourCurrency(t), (by.get(tourCurrency(t)) ?? 0) + tourTotal(t));
   if (!by.size) return money(0);
   return [...by].sort(([a], [b]) => (a === 'DKK' ? -1 : b === 'DKK' ? 1 : a.localeCompare(b))).map(([c, v]) => money(v, c)).join(' + ');
 }
@@ -121,7 +122,7 @@ function tourRow(t, { action = '' } = {}) {
         ${t.meetingPoint ? `<div class="meta">${esc(t.meetingPoint)}</div>` : ''}
       </div>
       <div class="right">
-        <span class="amount">${esc(money(t.price, tourCurrency(t)))}</span>
+        <span class="amount">${esc(money(tourTotal(t), tourCurrency(t)))}</span>
         <span class="badge s-${esc(t.status)}">${esc(STATUS[t.status])}</span>
         ${action}
       </div>
@@ -242,7 +243,7 @@ function renderInvoicing() {
                 <span><span class="title" style="color:var(--ink);font-size:1rem">${esc(t.title)}</span><br>
                 <span class="meta">${esc(fmtDate(t.date))}${t.reference ? ` · Ref. ${esc(t.reference)}` : ''}</span></span>
               </label>
-              <span class="amount">${esc(money(t.price, c?.currency))}</span>
+              <span class="amount">${esc(money(tourTotal(t), c?.currency))}</span>
             </li>`).join('')}
         </ul>
         ${S.numinaConfigured && channel ? `<div class="hint">${esc(channel)}</div>` : ''}
@@ -380,8 +381,16 @@ function tourDialog(t) {
         <datalist id="langs">${Object.keys(LANG_NAMES).map((l) => `<option value="${l[0].toUpperCase()}${l.slice(1)}">`).join('')}</datalist>
         <label>Pris <input type="number" name="price" min="0" step="0.01" inputmode="decimal" value="${esc(t.price ?? '')}"></label>
       </div>
+      <label>Gruppe <input name="group" value="${esc(t.group)}" placeholder="Fx Bohr – står på fakturaen"></label>
+      <fieldset class="extras">
+        <legend>Tillæg på fakturaen</legend>
+        ${[0, 1, 2, 3].map((i) => {
+          const x = (t.extras ?? [])[i] ?? {};
+          return `<div class="extra"><input name="extraText${i}" value="${esc(x.text)}" placeholder="${['Diæt', 'Rejseudgifter', 'Entré', ''][i]}" aria-label="Tillæg ${i + 1}"><input type="number" name="extraPrice${i}" min="0" step="0.01" inputmode="decimal" value="${esc(x.price ?? '')}" placeholder="Beløb" aria-label="Beløb ${i + 1}"></div>`;
+        }).join('')}
+      </fieldset>
       <div class="grid2">
-        <label>Kundens reference <input name="reference" value="${esc(t.reference)}" placeholder="Bookingnr."></label>
+        <label>Kundens reference <input name="reference" value="${esc(t.reference)}" placeholder="NT Ref. #137111"></label>
         <label>Status <select name="status">
           ${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${k === (t.status ?? 'forespoergsel') ? 'selected' : ''}>${v}</option>`).join('')}
         </select></label>
@@ -556,7 +565,12 @@ document.addEventListener('submit', (e) => {
   if (kind === 'tour' || kind === 'customer') {
     const path = kind === 'tour' ? 'tours' : 'customers';
     return run(async () => {
-      const saved = await api(id ? 'PUT' : 'POST', id ? `${path}/${id}` : path, formData(form));
+      const data = formData(form);
+      if (kind === 'tour') {
+        data.extras = [0, 1, 2, 3].map((i) => ({ text: data[`extraText${i}`], price: data[`extraPrice${i}`] }));
+        for (const i of [0, 1, 2, 3]) { delete data[`extraText${i}`]; delete data[`extraPrice${i}`]; }
+      }
+      const saved = await api(id ? 'PUT' : 'POST', id ? `${path}/${id}` : path, data);
       if (kind === 'tour' && form.dataset.mail) await api('POST', `mails/${form.dataset.mail}/linked`, { tourId: saved.id });
       dialog.close();
       await reload();

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { handle } from '../src/app.js';
 import { buildCalendar } from '../src/ics.js';
 import { buildMime, readMessage } from '../src/google.js';
-import { invoiceLine, invoiceKey, countryCode } from '../src/numina.js';
+import { invoiceLines, invoiceMemo, invoiceKey, countryCode } from '../src/numina.js';
 import { tourEvent } from '../src/calendar.js';
 import { d1, serviceAccount, world, mimeBody } from './helpers.js';
 
@@ -70,6 +70,10 @@ test('ture spejles til kalenderen "Ture" og fjernes igen', async () => {
   assert.equal(c.status, 201);
   assert.equal(c.json.email, 'buchung@nordreisen.de');
   assert.equal((await call('POST', '/api/tours', { customerId: c.json.id, title: 'X', date: '2026-06-14', start: '13:00', end: '10:00' })).status, 400);
+  assert.equal((await call('POST', '/api/tours', { customerId: c.json.id, title: 'X', date: '2026-06-14', extras: [{ text: '', price: 5 }] })).status, 400, 'tillæg uden tekst');
+  const withExtras = await call('POST', '/api/tours', { customerId: c.json.id, title: 'X', date: '2026-06-14', group: ' Bohr ', extras: [{ text: 'Diæt', price: '175' }, { text: '', price: '' }] });
+  assert.deepEqual([withExtras.json.group, withExtras.json.extras], ['Bohr', [{ text: 'Diæt', price: 175 }]]);
+  await call('DELETE', `/api/tours/${withExtras.json.id}`);
 
   const t = await call('POST', '/api/tours', { customerId: c.json.id, title: 'Stadtführung', date: '2026-06-14', start: '10:00', end: '13:00', price: '320', pax: '25', reference: 'NR-88', status: 'bekraeftet' });
   assert.equal(t.status, 201);
@@ -182,7 +186,8 @@ test('fakturering via Numina og betalingsstatus', async () => {
   assert.equal(sent.body.issue_date, '2026-06-20');
   assert.equal(sent.body.due_date, '2026-07-10');
   assert.deepEqual(sent.body.delivery, { email: {} });
-  assert.deepEqual(sent.body.items, [{ description: 'Stadtführung, 14.06.2026, 10:00–13:00 · 25 Pers. · Ref. NR-88', quantity: 1, unit_price: 320, vat_code: null }]);
+  assert.deepEqual(sent.body.items, [{ description: '14.06.26, Stadtführung', quantity: 1, unit_price: 320, vat_code: null }]);
+  assert.equal(sent.body.memo, 'Guidede tur, Ref. NR-88\nMomsfritaget');
   assert.equal((await call('POST', '/api/invoices', { tourIds: [tour.id] })).status, 400, 'kan ikke faktureres to gange');
 
   assert.equal((await call('POST', '/api/numina/sync')).json.paid, 0);
@@ -243,7 +248,13 @@ test('enhedstest: ICS, MIME, Gmail-læsning, Numina-hjælpere og kalenderbegiven
   assert.equal(m.body, 'Hej der\n\nlinje');
 
   assert.equal(countryCode('Tyskland'), 'DE');
-  assert.equal(invoiceLine({ title: 'Tour', date: '2026-06-14', start: '', price: 10, pax: 2 }, 'en').description, 'Tour, 14.06.2026 · 2 persons');
+  const tours = [
+    { title: 'Møn og Skovtårnet', date: '2026-09-14', price: 4555, group: 'Bohr', reference: 'NT Ref. #137111', extras: [{ text: 'Diæt', price: 175 }, { text: 'Rejseudgifter', price: 102 }] },
+    { title: 'København', date: '2026-09-15', price: 1975, group: 'Bohr', reference: 'NT Ref. #137111', extras: [] },
+  ];
+  assert.deepEqual(tours.flatMap(invoiceLines).map((l) => [l.description, l.unit_price]),
+    [['14.09.26, Møn og Skovtårnet', 4555], ['Diæt', 175], ['Rejseudgifter', 102], ['15.09.26, København', 1975]]);
+  assert.equal(invoiceMemo(tours, { guideName: 'Eva Diekmann', extra: 'Tak for samarbejdet.' }), 'Guidede ture for Bohr, Ref. NT Ref. #137111\nGuide Eva Diekmann\nTak for samarbejdet.');
   const ev = tourEvent({ id: 'x-1', title: 'T', date: '2026-06-16', start: '23:30', end: '', status: 'forespoergsel' }, null);
   assert.equal(ev.end.dateTime, '2026-06-16T23:59:00');
   assert.equal(ev.status, 'tentative');
