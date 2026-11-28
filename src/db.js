@@ -133,6 +133,38 @@ export class Repo {
     await this.db.prepare('UPDATE mails SET kind = ?, tour_id = COALESCE(?, tour_id) WHERE id = ?').bind(kind, tourId, id).run();
   }
 
+  async updateMail(id, { category, summary, draftId, kind, tourId }) {
+    await this.db.prepare('UPDATE mails SET category = COALESCE(?, category), summary = COALESCE(?, summary), draft_id = COALESCE(?, draft_id), kind = COALESCE(?, kind), tour_id = COALESCE(?, tour_id) WHERE id = ?')
+      .bind(category ?? null, summary ?? null, draftId ?? null, kind ?? null, tourId ?? null, id).run();
+  }
+  async recentMails(limit = 20) {
+    const { results } = await this.db.prepare("SELECT id, thread_id, received, from_addr, from_name, subject, kind, category, summary, tour_id, draft_id FROM mails WHERE kind != 'andet' OR category IS NOT NULL ORDER BY received DESC LIMIT ?").bind(limit).all();
+    return results;
+  }
+
+  // ---- forslag ----
+  async addSuggestion({ mailId, tourId, kind, summary, payload }) {
+    const id = crypto.randomUUID();
+    await this.db.prepare("INSERT INTO suggestions (id, mail_id, tour_id, kind, summary, payload, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'afventer', ?)")
+      .bind(id, mailId ?? null, tourId ?? null, kind, summary, JSON.stringify(payload ?? {}), new Date().toISOString()).run();
+    return id;
+  }
+  async pendingSuggestions() {
+    const { results } = await this.db.prepare("SELECT * FROM suggestions WHERE status = 'afventer' ORDER BY created_at DESC").all();
+    return results.map((r) => ({ ...r, payload: JSON.parse(r.payload) }));
+  }
+  async suggestion(id) {
+    const r = await this.db.prepare('SELECT * FROM suggestions WHERE id = ?').bind(id).first();
+    return r ? { ...r, payload: JSON.parse(r.payload) } : null;
+  }
+  async decideSuggestion(id, status) {
+    await this.db.prepare("UPDATE suggestions SET status = ?, decided_at = ? WHERE id = ? AND status = 'afventer'").bind(status, new Date().toISOString(), id).run();
+  }
+  async recentDecisions(limit = 10) {
+    const { results } = await this.db.prepare("SELECT kind, summary, status FROM suggestions WHERE status != 'afventer' ORDER BY decided_at DESC LIMIT ?").bind(limit).all();
+    return results;
+  }
+
   // ---- arkiv ----
   async archived(key) { return this.db.prepare('SELECT drive_id FROM archive_files WHERE key = ?').bind(key).first(); }
   async markArchived(key, driveId, name) {

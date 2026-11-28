@@ -74,6 +74,27 @@ export class Google {
   sendMail(user, mail) {
     return this.call('gmail', user, 'POST', 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send', { json: { raw: buildMime(mail) } });
   }
+  getThread(user, threadId) {
+    return this.call('gmail', user, 'GET', `https://gmail.googleapis.com/gmail/v1/users/me/threads/${encodeURIComponent(threadId)}?format=full`);
+  }
+  // Gmail-mærke, fx "YourGuide/Forespørgsel". Id'er caches pr. navn.
+  async label(user, name) {
+    this.labels ??= new Map();
+    if (this.labels.has(name)) return this.labels.get(name);
+    const list = await this.call('gmail', user, 'GET', 'https://gmail.googleapis.com/gmail/v1/users/me/labels');
+    let found = (list.labels ?? []).find((l) => l.name === name);
+    if (!found) {
+      found = await this.call('gmail', user, 'POST', 'https://gmail.googleapis.com/gmail/v1/users/me/labels', {
+        json: { name, labelListVisibility: 'labelShow', messageListVisibility: 'show' },
+      });
+    }
+    this.labels.set(name, found.id);
+    return found.id;
+  }
+  async addLabel(user, messageId, name) {
+    const id = await this.label(user, name);
+    await this.call('gmail', user, 'POST', `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(messageId)}/modify`, { json: { addLabelIds: [id] } });
+  }
   createDraft(user, mail, threadId) {
     return this.call('gmail', user, 'POST', 'https://gmail.googleapis.com/gmail/v1/users/me/drafts', {
       json: { message: { raw: buildMime(mail), ...(threadId ? { threadId } : {}) } },
