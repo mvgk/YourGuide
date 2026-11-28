@@ -37,10 +37,12 @@ op item list --vault YourGuide
 
 ### Domain-wide delegation (Admin-konsollen → Sikkerhed → Adgang og datastyring → API-styring)
 
-Service account'ens klient-id får disse scopes:
+**Udviklingsfase: fuld kontrol.** Service account'ens klient-id har disse scopes, mens opsætningen og
+appen bygges. Når appen er i drift, skæres listen ned til det, appen bruger (fx `gmail.readonly`,
+`calendar`, `drive.file`). Service account'en optræder som en superadministrator (`eva@yourguide.dk`).
 
 ```
-https://www.googleapis.com/auth/admin.directory.user,https://www.googleapis.com/auth/admin.directory.group,https://www.googleapis.com/auth/gmail.readonly,https://www.googleapis.com/auth/gmail.compose,https://www.googleapis.com/auth/calendar,https://www.googleapis.com/auth/drive.file
+https://www.googleapis.com/auth/admin.directory.user,https://www.googleapis.com/auth/admin.directory.user.security,https://www.googleapis.com/auth/admin.directory.group,https://www.googleapis.com/auth/admin.directory.orgunit,https://www.googleapis.com/auth/admin.directory.domain,https://www.googleapis.com/auth/admin.directory.rolemanagement,https://www.googleapis.com/auth/admin.reports.audit.readonly,https://www.googleapis.com/auth/apps.groups.settings,https://mail.google.com/,https://www.googleapis.com/auth/gmail.settings.basic,https://www.googleapis.com/auth/gmail.settings.sharing,https://www.googleapis.com/auth/calendar,https://www.googleapis.com/auth/drive,https://www.googleapis.com/auth/contacts
 ```
 
 ## Næste skridt
