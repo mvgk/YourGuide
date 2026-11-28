@@ -44,7 +44,7 @@ export function world() {
     events: new Map(),  // `${cal}/${id}` -> event
     busy: [],
     drive: new Map(),   // id -> {name, parents, mimeType, data}
-    numina: { paid: false, invoices: [], ledger: [{ id: 'le-1', date: '2026-06-20', entry_number: 1, account_number: 1000, text: 'Faktura 1001', amount: -320, currency: 'EUR' }] },
+    numina: { paid: false, invoices: [], actions: [], ledger: [{ id: 'le-1', date: '2026-06-20', entry_number: 1, account_number: 1000, text: 'Faktura 1001', amount: -320, currency: 'EUR' }] },
     extractions: new Map(), // mail-id -> booking-udtræk
     failSend: false,
     idTokens: new Map(),
@@ -124,8 +124,14 @@ export function world() {
         w.numina.invoices.push(inv);
         return json(201, inv);
       }
+      const act = /\/v1\/invoices\/(ni-\d+)\/(send|credit-notes)$/.exec(url.pathname);
+      if (act && method === 'POST') {
+        w.numina.actions.push({ id: act[1], action: act[2], body, key: headers.get('idempotency-key') });
+        return json(act[2] === 'send' ? 200 : 201, act[2] === 'send' ? { delivery_status: 'sent' } : { id: 'cn-1', invoice_number: 2001, type: 'creditNote' });
+      }
+      if (method === 'DELETE' && /\/v1\/invoices\/ni-\d+$/.test(url.pathname)) { w.numina.actions.push({ id: url.pathname.split('/').pop(), action: 'delete' }); return new Response(null, { status: 204 }); }
       const gi = /\/v1\/invoices\/(ni-\d+)$/.exec(url.pathname);
-      if (gi) return json(200, { id: gi[1], invoice_number: 1001, status: w.numina.paid ? 'paid' : 'sent', payment_state: w.numina.paid ? 'paid' : 'open' });
+      if (gi) return json(200, { id: gi[1], invoice_number: 1001, status: w.numina.paid ? 'paid' : 'sent', payment_state: w.numina.paid ? 'paid' : 'open', issue_date: '2026-06-20', due_date: '2026-07-10', currency: 'EUR', total: 320, items: [{ description: '14.06.26, Stadtführung', quantity: 1, unit_price: 320 }], delivery_status: 'sent' });
       if (key.endsWith('/v1/invoices') && method === 'GET') return json(200, { invoices: w.numina.invoices.map(({ id, invoice_number, status, type }) => ({ id, invoice_number, status, type })), has_more: false });
       if (/\/pdf$/.test(url.pathname)) return new Response('%PDF-1.7 test', { status: 200 });
       if (key.endsWith('/v1/ledger-entries')) return json(200, { entries: w.numina.ledger, has_more: false });

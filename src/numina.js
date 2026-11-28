@@ -143,6 +143,16 @@ export class Numina {
   }
 
   getInvoice(id) { return this.request('GET', `/v1/invoices/${encodeURIComponent(id)}`); }
+  sendInvoice(id, delivery) {
+    return this.request('POST', `/v1/invoices/${encodeURIComponent(id)}/send`, { body: { delivery }, idempotencyKey: `send-${id}-${Date.now()}` });
+  }
+  // Krediterer hele det udestående og bogfører kreditnotaen. Sendes kun med, hvis `delivery` er givet.
+  creditInvoice(id, { delivery, memo } = {}) {
+    return this.request('POST', `/v1/invoices/${encodeURIComponent(id)}/credit-notes`, {
+      body: { ...(memo ? { memo } : {}), ...(delivery ? { delivery } : {}) }, idempotencyKey: `credit-${id}`,
+    });
+  }
+  deleteDraft(id) { return this.request('DELETE', `/v1/invoices/${encodeURIComponent(id)}`); }
 }
 
 const COUNTRIES = {

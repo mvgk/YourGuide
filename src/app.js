@@ -10,6 +10,8 @@ import { scanInbox } from './inbox.js';
 import { runArchive } from './archive.js';
 
 const PAYMENT_SYNC_MS = 6 * 3600 * 1000;
+const LOCKED = ['faktureret', 'betalt'];
+const deliveryFor = (customer) => (customer.ean ? { e_invoice: { number: customer.ean, save_to_contact: true } } : { email: {} });
 
 export class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -88,7 +90,7 @@ async function createInvoice(ctx, body) {
     ...(refs ? { order_reference: refs } : {}),
     ...(s.numina.bankAccountId ? { bank_account_id: s.numina.bankAccountId } : {}),
     book: mode !== 'draft',
-    ...(mode === 'send' ? { delivery: customer.ean ? { e_invoice: { number: customer.ean, save_to_contact: true } } : { email: {} } } : {}),
+    ...(mode === 'send' ? { delivery: deliveryFor(customer) } : {}),
   };
   const invoice = await api.createInvoice(invoiceBody, await invoiceKey(ids, invoiceBody));
 
@@ -96,6 +98,59 @@ async function createInvoice(ctx, body) {
   for (const t of tours) await repo.saveTour({ ...t, status: 'faktureret', invoiceRef, numinaInvoiceId: invoice.id, invoicedAt: stamp });
   const sendFailed = mode === 'send' && (invoice.delivery_status === 'failed' || invoice.e_invoice_status === 'failed');
   return { invoiceRef, warning: sendFailed ? `${invoiceRef} er bogført, men afsendelsen fejlede. Send den igen fra Numina.` : null };
+}
+
+// ---------------- Fakturerede ture ----------------
+
+async function toursOnInvoice(repo, invoiceId) {
+  return (await repo.tours()).filter((t) => t.numinaInvoiceId === invoiceId);
+}
+
+async function unlockTours(repo, tours, note) {
+  for (const t of tours) {
+    await repo.saveTour({
+      ...t, status: 'gennemfoert', invoiceRef: null, numinaInvoiceId: null, invoicedAt: null,
+      invoiceHistory: [...(t.invoiceHistory ?? []), { ...note, ref: t.invoiceRef, at: new Date().toISOString() }],
+    });
+  }
+}
+
+async function invoiceDetails(ctx, invoiceId) {
+  const inv = await requireNumina(ctx).getInvoice(invoiceId);
+  const pick = (o, keys) => Object.fromEntries(keys.map((k) => [k, o[k] ?? null]));
+  return {
+    ...pick(inv, ['id', 'invoice_number', 'type', 'status', 'payment_state', 'is_overdue', 'issue_date', 'due_date', 'currency', 'subtotal', 'vat', 'total', 'outstanding_balance', 'delivery_status', 'e_invoice_status', 'memo', 'order_reference']),
+    items: (inv.items ?? []).map((l) => pick(l, ['description', 'quantity', 'unit_price'])),
+    tours: (await toursOnInvoice(ctx.repo, invoiceId)).map((t) => ({ id: t.id, title: t.title, date: t.date })),
+  };
+}
+
+async function invoiceAction(ctx, invoiceId, action) {
+  const { repo } = ctx;
+  const tours = await toursOnInvoice(repo, invoiceId);
+  if (!tours.length) throw new HttpError(404, 'Ingen ture på denne faktura');
+  if (action === 'paid') {
+    for (const t of tours) await repo.saveTour({ ...t, status: 'betalt' });
+    return { ok: true };
+  }
+  const api = requireNumina(ctx);
+  const customer = await repo.customer(tours[0].customerId);
+  const s = await repo.settings();
+  if (action === 'send') {
+    const r = await api.sendInvoice(invoiceId, deliveryFor(customer));
+    return { ok: true, delivery_status: r.delivery_status ?? null };
+  }
+  if (action === 'credit') {
+    const cn = await api.creditInvoice(invoiceId, { delivery: s.numina.mode === 'send' ? deliveryFor(customer) : undefined });
+    await unlockTours(repo, tours, { action: 'krediteret', creditNote: cn.invoice_number ?? cn.id });
+    return { ok: true, creditNote: cn.invoice_number ?? null };
+  }
+  if (action === 'delete-draft') {
+    await api.deleteDraft(invoiceId);
+    await unlockTours(repo, tours, { action: 'kladde slettet' });
+    return { ok: true };
+  }
+  throw new HttpError(404, 'Findes ikke');
 }
 
 async function syncPayments(ctx) {
@@ -240,15 +295,35 @@ async function api(ctx, req, url) {
       return json(201, t);
     }
     if (method === 'PUT' && id && !action) {
-      const t = await repo.updateTour(id, await readJson(req));
+      const input = await readJson(req);
+      const current = await repo.tour(id);
+      if (!current) throw new HttpError(404, 'Findes ikke');
+      if (LOCKED.includes(current.status)) {
+        // En faktureret tur rettes med en kreditnota. Her må kun noter og "betalt" ændres.
+        const status = input.status ?? current.status;
+        const statusOk = status === current.status || (current.status === 'faktureret' && status === 'betalt');
+        const other = Object.keys(input).filter((k) => !['notes', 'status'].includes(k) && JSON.stringify(input[k] ?? '') !== JSON.stringify(current[k] ?? ''));
+        if (!statusOk || other.length) throw new HttpError(409, 'Turen er faktureret. Kreditér fakturaen for at rette den.');
+        return json(200, await repo.saveTour({ ...current, status, notes: input.notes != null ? String(input.notes).slice(0, 4000) : current.notes }));
+      }
+      const t = await repo.updateTour(id, input);
       if (!t) throw new HttpError(404, 'Findes ikke');
       await syncTour(ctx.cal, t);
       return json(200, t);
     }
     if (method === 'DELETE' && id) {
       const t = await repo.tour(id);
+      if (t && LOCKED.includes(t.status)) throw new HttpError(409, 'En faktureret tur kan ikke slettes. Kreditér fakturaen først.');
       if (!t || !(await repo.deleteTour(id))) throw new HttpError(404, 'Findes ikke');
       await syncTour(ctx.cal, t, { deleted: true });
+      return json(200, { ok: true });
+    }
+    if (method === 'POST' && id && action === 'unlock') {
+      // Kun for ture, der er markeret som faktureret manuelt (ingen faktura i Numina).
+      const t = await repo.tour(id);
+      if (!t) throw new HttpError(404, 'Findes ikke');
+      if (t.status !== 'faktureret' || t.numinaInvoiceId) throw new HttpError(409, 'Turen har en faktura i Numina. Kreditér den i stedet.');
+      await unlockTours(repo, [t], { action: 'manuel markering fortrudt' });
       return json(200, { ok: true });
     }
     if (method === 'POST' && id && action === 'draft') {
@@ -286,7 +361,16 @@ async function api(ctx, req, url) {
     return json(200, { ok: true });
   }
 
-  if (resource === 'invoices' && method === 'POST') return json(200, await createInvoice(ctx, await readJson(req)));
+  if (resource === 'invoices' && method === 'POST' && !id) return json(200, await createInvoice(ctx, await readJson(req)));
+  if (resource === 'invoices' && id && method === 'GET' && !action) return json(200, await invoiceDetails(ctx, id));
+  if (resource === 'invoices' && id && method === 'GET' && action === 'pdf') {
+    if (!(await toursOnInvoice(repo, id)).length) throw new HttpError(404, 'Findes ikke');
+    const pdf = await requireNumina(ctx).binary(`/v1/invoices/${encodeURIComponent(id)}/pdf`);
+    return new Response(pdf, { headers: { 'Content-Type': 'application/pdf', 'Content-Disposition': 'inline; filename="faktura.pdf"', 'Cache-Control': 'no-store' } });
+  }
+  if (resource === 'invoices' && id && method === 'POST' && ['send', 'credit', 'delete-draft', 'paid'].includes(action)) {
+    return json(200, await invoiceAction(ctx, id, action));
+  }
   if (resource === 'settings' && method === 'PUT') return json(200, await repo.kvSet('settings', cleanSettings(await readJson(req))));
   if (resource === 'ics-token' && method === 'POST') return json(200, { icsToken: await repo.rotateIcsToken() });
   if (resource === 'inbox' && method === 'POST') return json(200, await inbox(ctx));

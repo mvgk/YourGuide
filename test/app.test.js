@@ -219,12 +219,50 @@ test('fakturering via Numina og betalingsstatus', async () => {
   assert.equal((await state()).tours.find((t) => t.id === tour.id).status, 'betalt');
 });
 
+test('fakturerede ture er låst og rettes med kreditnota', async () => {
+  const tour = (await state()).tours.find((t) => t.title === 'Stadtführung');
+  assert.equal(tour.status, 'betalt');
+  assert.equal((await call('PUT', `/api/tours/${tour.id}`, { price: 999 })).status, 409, 'pris kan ikke rettes');
+  assert.equal((await call('PUT', `/api/tours/${tour.id}`, { status: 'gennemfoert' })).status, 409, 'status kan ikke rulles tilbage');
+  assert.equal((await call('DELETE', `/api/tours/${tour.id}`)).status, 409, 'kan ikke slettes');
+  const notes = await call('PUT', `/api/tours/${tour.id}`, { notes: 'Betalt via bank 3/7' });
+  assert.equal(notes.status, 200);
+  assert.equal(notes.json.notes, 'Betalt via bank 3/7');
+
+  const d = await call('GET', `/api/invoices/${tour.numinaInvoiceId}`);
+  assert.equal(d.json.invoice_number, 1001);
+  assert.deepEqual(d.json.tours.map((t) => t.id), [tour.id]);
+  const pdf = await call('GET', `/api/invoices/${tour.numinaInvoiceId}/pdf`);
+  assert.equal(pdf.headers.get('content-type'), 'application/pdf');
+  assert.equal((await call('GET', '/api/invoices/ni-999/pdf')).status, 404, 'kun fakturaer, appen kender');
+
+  assert.equal((await call('POST', `/api/invoices/${tour.numinaInvoiceId}/send`)).status, 200);
+  assert.deepEqual(w.numina.actions.at(-1).body, { delivery: { email: {} } });
+
+  const cr = await call('POST', `/api/invoices/${tour.numinaInvoiceId}/credit`);
+  assert.equal(cr.json.creditNote, 2001);
+  assert.equal(w.numina.actions.at(-1).action, 'credit-notes');
+  const after = (await state()).tours.find((t) => t.id === tour.id);
+  assert.equal(after.status, 'gennemfoert');
+  assert.equal(after.numinaInvoiceId, null);
+  assert.equal(after.invoiceHistory[0].ref, 'Faktura 1001');
+  assert.equal((await call('PUT', `/api/tours/${tour.id}`, { price: 350 })).status, 200, 'kan rettes efter kreditering');
+
+  // Manuel fakturering kan fortrydes; en Numina-faktura kan ikke fortrydes på den måde.
+  await call('POST', '/api/invoices', { tourIds: [tour.id], manual: true });
+  assert.equal((await call('POST', `/api/tours/${tour.id}/unlock`)).status, 200);
+  assert.equal((await state()).tours.find((t) => t.id === tour.id).status, 'gennemfoert');
+  w.numina.paid = false;
+  await call('POST', '/api/invoices', { tourIds: [tour.id] });
+  assert.equal((await call('POST', `/api/tours/${tour.id}/unlock`)).status, 409);
+});
+
 test('arkiv i Google Drive: mapper oprettes én gang, nye filer lægges op, faste filer overskrives', async () => {
   const r = await call('POST', '/api/archive');
   assert.equal(r.status, 200, JSON.stringify(r.json));
-  assert.deepEqual([r.json.posteringer, r.json.nyePdf, r.json.nyeBilag], [1, 1, 1]);
+  assert.deepEqual([r.json.posteringer, r.json.nyePdf, r.json.nyeBilag], [1, w.numina.invoices.length, 1]);
   const names = [...w.drive.values()].map((f) => f.name).sort();
-  assert.deepEqual(names, ['Bilag', 'Fakturaer', 'YourGuide arkiv', '2026-7-kvittering.pdf', 'faktura-1001.pdf', 'posteringer.csv', 'turregister.json'].sort());
+  assert.deepEqual(names, ['Bilag', 'Fakturaer', 'YourGuide arkiv', '2026-7-kvittering.pdf', 'posteringer.csv', 'turregister.json', ...w.numina.invoices.map((i) => `faktura-${i.invoice_number}.pdf`)].sort());
   const reg = [...w.drive.values()].find((f) => f.name === 'turregister.json');
   assert.match(Buffer.from(reg.data, 'latin1').toString('utf8'), /Süd-Reisen GmbH/);
 

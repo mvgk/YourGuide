@@ -362,7 +362,56 @@ function openDialog(html) {
   if (!dialog.open) dialog.showModal();
 }
 
+const LOCKED = ['faktureret', 'betalt'];
+const PAY = { open: 'Afventer betaling', paid: 'Betalt', covered_by_unmatched_payments: 'Dækket af betaling (ikke matchet)', exchange_difference: 'Kursdifference' };
+
+// En faktureret tur vises som faktura. Den rettes kun via kreditnota.
+function invoiceDialog(t) {
+  const c = customer(t.customerId);
+  const cur = c?.currency || 'DKK';
+  const fmtMoney = (n) => new Intl.NumberFormat('da-DK', { style: 'currency', currency: cur }).format(n ?? 0);
+  const inv = t.numinaInvoiceId;
+  openDialog(`
+    <form data-form="invoice-notes" data-id="${esc(t.id)}">
+      <h2>${esc(t.invoiceRef || 'Faktureret')}</h2>
+      <p class="hint">${esc(t.title)} · ${esc(fmtDate(t.date))} · ${esc(c?.name ?? '')}</p>
+      <div id="invoice-box" class="card" style="margin:10px 0">${inv ? '<span class="hint">Henter fakturaen fra Numina…</span>'
+        : '<span class="hint">Markeret som faktureret manuelt. Der er ingen faktura i Numina.</span>'}</div>
+      <label>Noter <textarea name="notes">${esc(t.notes)}</textarea></label>
+      <div class="actions">
+        <button class="primary">Gem noter</button>
+        ${inv ? `<a class="btn" href="/api/invoices/${encodeURIComponent(inv)}/pdf" target="_blank" rel="noopener">Vis PDF</a>` : ''}
+        ${t.status === 'faktureret' ? `<button type="button" data-action="inv-paid" data-id="${esc(t.id)}" data-inv="${esc(inv ?? '')}">Markér betalt</button>` : ''}
+        <button type="button" data-action="close">Luk</button>
+      </div>
+      <div class="actions" id="invoice-actions">
+        ${inv ? '' : `<button type="button" class="small" data-action="inv-unlock" data-id="${esc(t.id)}">Fortryd fakturering</button>`}
+      </div>
+    </form>`);
+  if (!inv) return;
+  api('GET', `invoices/${encodeURIComponent(inv)}`).then((d) => {
+    const box = $('#invoice-box');
+    if (!box) return;
+    const draft = d.status === 'draft';
+    box.innerHTML = `
+      <div class="grid2">
+        <div><div class="hint">Fakturadato</div>${esc(d.issue_date ? fmtDate(d.issue_date) : '–')}</div>
+        <div><div class="hint">Forfald</div>${esc(d.due_date ? fmtDate(d.due_date) : '–')}</div>
+        <div><div class="hint">Status</div>${draft ? 'Kladde i Numina' : esc(PAY[d.payment_state] ?? d.status)}${d.is_overdue ? ' <span class="warn">· forfalden</span>' : ''}</div>
+        <div><div class="hint">Sendt</div>${esc({ sent: 'Ja', failed: 'Fejlede', pending: 'Afventer', not_requested: 'Nej' }[d.delivery_status] ?? '–')}${d.e_invoice_status ? ` (e-faktura: ${esc(d.e_invoice_status)})` : ''}</div>
+      </div>
+      <ul class="list" style="margin-top:10px">${d.items.map((l) => `<li class="row"><div>${esc(l.description)}</div><div class="amount">${esc(fmtMoney(l.unit_price * (l.quantity ?? 1)))}</div></li>`).join('')}</ul>
+      <div class="row" style="border:0"><strong>I alt</strong><span class="amount">${esc(fmtMoney(d.total))}</span></div>
+      ${d.tours.length > 1 ? `<p class="hint">Fakturaen dækker ${d.tours.length} ture.</p>` : ''}`;
+    $('#invoice-actions').innerHTML = draft
+      ? `<button type="button" class="small danger" data-action="inv-delete-draft" data-inv="${esc(inv)}">Slet kladden og lås turen op</button>`
+      : `<button type="button" class="small" data-action="inv-send" data-inv="${esc(inv)}">Send igen</button>
+         <button type="button" class="small danger" data-action="inv-credit" data-inv="${esc(inv)}">Kreditér faktura</button>`;
+  }).catch((err) => { const box = $('#invoice-box'); if (box) box.innerHTML = `<span class="warn">${esc(err.message)}</span>`; });
+}
+
 function tourDialog(t) {
+  if (t.id && LOCKED.includes(t.status)) return invoiceDialog(t);
   const isNew = !t.id;
   if (!S.customers.length) {
     toast('Opret en kunde først');
@@ -585,6 +634,13 @@ document.addEventListener('submit', (e) => {
       await reload();
     }, 'Gemt');
   }
+  if (kind === 'invoice-notes') {
+    return run(async () => {
+      await api('PUT', `tours/${id}`, { notes: formData(form).notes });
+      dialog.close();
+      await reload();
+    }, 'Noter gemt');
+  }
   if (kind === 'invoice') {
     const tourIds = [...form.querySelectorAll('input[name=tour]:checked')].map((i) => i.value);
     const manual = e.submitter?.value !== 'numina';
@@ -713,6 +769,33 @@ document.addEventListener('click', (e) => {
         scope: 'openid email', nonce, state, hd: authConfig.googleDomain, prompt: 'select_account',
       })}`;
       return undefined;
+    }
+    case 'inv-paid':
+    case 'inv-unlock':
+    case 'inv-send':
+    case 'inv-credit':
+    case 'inv-delete-draft': {
+      const inv = el.dataset.inv;
+      const t = S.tours.find((x) => x.id === id || x.numinaInvoiceId === inv);
+      const q = {
+        'inv-paid': 'Markér fakturaen som betalt?',
+        'inv-unlock': 'Fortryd den manuelle fakturering, så turen kan rettes og faktureres igen?',
+        'inv-send': 'Send fakturaen til kunden igen?',
+        'inv-credit': `Kreditér ${t?.invoiceRef ?? 'fakturaen'}? Der bogføres en kreditnota i Numina${S.settings.numina.mode === 'send' ? ', som også sendes til kunden' : ''}. Bagefter kan turen rettes og faktureres igen. Det kan ikke fortrydes.`,
+        'inv-delete-draft': 'Slet fakturakladden i Numina? Turen kan derefter rettes og faktureres igen.',
+      }[action];
+      if (!confirm(q)) return undefined;
+      el.disabled = true;
+      return run(async () => {
+        const path = action === 'inv-unlock' ? ['POST', `tours/${id}/unlock`]
+          : action === 'inv-paid' && !inv ? ['PUT', `tours/${id}`, { status: 'betalt' }]
+          : ['POST', `invoices/${encodeURIComponent(inv)}/${action.slice(4)}`];
+        const r = await api(...path);
+        dialog.close();
+        await reload();
+        toast(action === 'inv-credit' ? `Krediteret${r.creditNote ? ` (kreditnota ${r.creditNote})` : ''}. Turen kan nu rettes.`
+          : action === 'inv-send' ? 'Fakturaen er sendt igen' : 'Opdateret');
+      });
     }
     case 'login-back':
       loginEmail = '';
