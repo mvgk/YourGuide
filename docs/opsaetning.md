@@ -14,14 +14,26 @@ nøgler ligger i 1Password-boksen **YourGuide** og som miljøvariabler i Claude-
   - MX `1 smtp.google.com`
 - **Mangler:** DKIM, DMARC, en separat administratorkonto og en service account til appen.
 
-## Adgang for Claude (miljøvariabler)
+## Adgang for Claude (1Password)
 
-| Variabel | Indhold | Bruges til |
+Claude-miljøet har kun én miljøvariabel, `OP_SERVICE_ACCOUNT_TOKEN`: en 1Password service account med
+**læseadgang** til boksen **YourGuide**. Alle andre nøgler hentes derfra med `op`, så de aldrig ligger i
+git eller i miljøet.
+
+| Element i boksen | Type og felter | Tag |
 | --- | --- | --- |
-| `SIMPLY_ACCOUNT` | Simply.com-kontonummer, fx `S123456` | DNS via api.simply.com |
-| `SIMPLY_API_KEY` | API-nøgle fra Simply.com | DNS via api.simply.com |
-| `GOOGLE_SA_JSON` | Hele JSON-nøglen for service account `yourguide-app` | Workspace Admin SDK, Gmail, Kalender, Drive |
-| `GOOGLE_ADMIN_SUBJECT` | `eva@yourguide.dk` (superadministrator, som service account'en optræder som) | Admin SDK |
+| Simply.com API | API Credential: `username` = kontonummer (fx `S123456`), `credential` = API-nøgle | `yourguide:SIMPLY` |
+| Google service account yourguide-app | API Credential: `credential` = hele JSON-nøglen | `yourguide:GOOGLE_SA` |
+
+Service account'en optræder som `eva@yourguide.dk` i Admin SDK (ikke hemmeligt).
+
+`op` er ikke installeret i containeren og hentes ved behov:
+
+```bash
+curl -sSLo /tmp/op.zip https://cache.agilebits.com/dist/1P/op2/pkg/v2.42.0/op_linux_amd64_v2.42.0.zip
+unzip -o -q /tmp/op.zip op -d /usr/local/bin && op --version
+op item list --vault YourGuide
+```
 
 ### Domain-wide delegation (Admin-konsollen → Sikkerhed → Adgang og datastyring → API-styring)
 
