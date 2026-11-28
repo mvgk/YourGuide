@@ -9,6 +9,8 @@ import { readMessage } from './google.js';
 const MODEL = 'claude-opus-5-5';
 const QUERY = 'in:inbox newer_than:7d -from:me -category:promotions -category:social -category:forums';
 const MAX_BODY = 30_000;
+// Automatiske afsendere (kvitteringer, systembeskeder) er aldrig forespørgsler.
+const SYSTEM_SENDER = /^(no-?reply|noreply|do-?not-?reply|notify|notifications?|mailer-daemon|postmaster|bounce)[^@]*@/i;
 const FREE_MAIL = /@(gmail|googlemail|hotmail|outlook|live|yahoo|icloud|me|mac|aol|gmx|web|t-online)\./i;
 
 export const Booking = z.object({
@@ -81,6 +83,10 @@ export async function scanInbox({ env, repo, google, onTour }) {
     summary.new += 1;
     const mail = readMessage(await google.getMessage(mailbox, id));
     const base = { id: mail.id, threadId: mail.threadId, messageIdHeader: mail.messageIdHeader, received: mail.received, fromAddr: mail.fromAddr, fromName: mail.fromName, subject: mail.subject, snippet: mail.snippet };
+    if (SYSTEM_SENDER.test(mail.fromAddr)) {
+      await repo.addMail({ ...base, kind: 'andet', note: 'Automatisk afsender' });
+      continue;
+    }
     if (!env.ANTHROPIC_API_KEY) {
       await repo.addMail({ ...base, kind: 'ubehandlet' });
       summary.manual += 1;

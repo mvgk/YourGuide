@@ -87,6 +87,7 @@ export function world() {
       const ev = /\/calendars\/([^/]+)\/events(?:\/([^/]+))?$/.exec(url.pathname);
       if (ev) {
         const k = `${decodeURIComponent(ev[1])}/${ev[2] ?? body?.id}`;
+        if (!/^[a-v0-9]{5,1024}$/.test(ev[2] ?? body?.id ?? '')) return json(400, { error: { message: 'Invalid resource id value.' } });
         if (method === 'PUT') { if (!w.events.has(k)) return json(404, { error: { message: 'Not Found' } }); w.events.set(k, body); return json(200, body); }
         if (method === 'POST') { w.events.set(k, body); return json(200, body); }
         if (method === 'DELETE') { if (!w.events.delete(k)) return json(410, { error: { message: 'Gone' } }); return new Response(null, { status: 204 }); }

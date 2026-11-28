@@ -12,7 +12,7 @@ APP_URL = "https://app.yourguide.dk"
 [[d1_databases]]
 binding = "DB"
 database_name = "yourguide"
-database_id = "00000000-0000-0000-0000-000000000000" # sættes ved første deploy
+database_id = "5561a35f-fe7d-4c52-b7f3-58397a917e43" # Vesteuropa (WEUR)
 migrations_dir = "migrations"
 
 # Hemmeligheder (wrangler pages secret put ...): SESSION_SECRET, CRON_KEY,

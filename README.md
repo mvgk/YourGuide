@@ -1,66 +1,55 @@
 # YourGuide turregister
 
-Et lille internt værktøj til en guidevirksomhed: hver aftale tastes én gang og bliver derfra til
-bekræftelse, kalenderpost og faktura.
+Internt værktøj til en guidevirksomhed på <https://app.yourguide.dk>: hver aftale tastes (eller opdages) én gang
+og bliver derfra til kalenderpost, bekræftelse og faktura.
 
-- **Ture og kunder:** status fra forespørgsel til betalt, søgning og overblik over omsætning, bookinger og udestående.
-- **Bekræftelse:** færdig mailtekst på dansk, engelsk eller tysk efter kundens sprog.
-- **Kalender:** et hemmeligt iCal-link, som Outlook, Google og Apple Kalender kan abonnere på.
-- **Faktura:** en eller flere ture til samme kunde bogføres og sendes som én faktura via Numina, i kundens valuta.
-  Kunder med EAN-nummer får e-faktura (Nemhandel/Peppol), øvrige får PDF på mail.
-- **Betalinger:** hver 6. time hentes betalingsstatus fra Numina, som selv matcher bankens indbetalinger.
-- **Arkiv:** hver nat hentes en kopi af bogføringen (posteringer, fakturaer som PDF, bilag), som kan downloades som zip.
+- **Indbakke:** eva@yourguide.dk scannes hvert kvarter. Med en Claude API-nøgle bliver booking-forespørgsler til
+  ture med status *forespørgsel* (kunde, dato, tid, antal, sprog, reference). Uden nøgle lægges nye mails på listen
+  "Mails at se på", hvor en tur kan oprettes med ét tryk.
+- **Kalender:** alle ture spejles til kalenderen "Ture" i Evas Google Kalender. Ved oprettelse advares der om andre ture
+  samme dag og om optaget tid i hendes kalender. Et hemmeligt iCal-link findes også.
+- **Bekræftelse:** mailtekst på dansk, engelsk eller tysk, lagt som kladde i Gmail i samme tråd som forespørgslen.
+- **Faktura og betaling:** ture faktureres i Numina (registreret bogføringssystem) i kundens valuta, som mail-PDF
+  eller e-faktura (EAN). Betalingsstatus hentes fra Numina hver 6. time.
+- **Arkiv:** hver nat lægges posteringer, fakturaer, bilag og turregistret i mappen "YourGuide arkiv" i Evas Drive.
+- **Login:** engangskode på mail til adresserne i `ALLOWED_EMAILS`.
 
-## Bogføring
+## Opbygning
 
-Numina er det registrerede digitale bogføringssystem og opfylder bogføringslovens krav (bilag, backup,
-e-faktura, bankafstemning, SAF-T). Turregistret bogfører ikke selv; det opretter fakturaerne i Numina via
-deres API og læser status tilbage.
+| Del | Sted |
+| --- | --- |
+| Brugerflade (statisk) | `site/` |
+| API (Cloudflare Pages Functions) | `functions/` → `src/app.js` |
+| Database (Cloudflare D1, Vesteuropa) | `migrations/`, `src/db.js` |
+| Google Workspace (Gmail, Kalender, Drive) | `src/google.js`, service account med domain-wide delegation |
+| Numina | `src/numina.js` |
+| Indbakke og Claude-udtræk | `src/inbox.js` |
+| Baggrundsjob | `workers/cron/` kalder `POST /api/cron` hvert kvarter |
 
-En bogført faktura er endelig og kan kun rettes med en kreditnota i Numina. Under **Opsætning** kan
-fakturering sættes til "kun kladde", hvis fakturaerne skal godkendes i Numina først.
+Opsætning, adgange og status: [docs/opsaetning.md](docs/opsaetning.md).
 
-## Kør lokalt
+## Udvikling
 
-Kræver Node 22 eller nyere. Der er ingen afhængigheder at installere.
+Kræver Node 22.
 
 ```sh
-APP_PASSWORD=vælg-en-lang-kode NUMINA_API_KEY=numi_... npm start   # http://localhost:3000
-npm test
+npm install
+npm test                                            # tests med SQLite som D1 og efterlignede API'er
+npx wrangler d1 migrations apply yourguide --local
+npx wrangler pages dev                              # http://localhost:8788, login-kode skrives i konsollen
 ```
 
-| Variabel | Betydning |
-| --- | --- |
-| `APP_PASSWORD` | Påkrævet. Adgangskode til appen, mindst 8 tegn. |
-| `PORT` | Port, standard 3000. |
-| `DATA_DIR` | Mappe til data, standard `./data`. |
-| `NUMINA_API_KEY` | API-nøgle fra Numina (valgfri; uden den kan ture kun markeres som faktureret manuelt). |
+Lokale hemmeligheder ligger i `.dev.vars` (ikke i git): mindst `SESSION_SECRET` og `CRON_KEY`.
 
-## Numina
+## Deploy
 
-1. Opret en gratis Numina-konto for virksomheden, forbind banken, og tilmeld e-faktura under Indstillinger → E-faktura.
-2. Opret en API-nøgle under Indstillinger → API & apps med disse rettigheder:
-   `setup:read`, `contacts:read`, `contacts:write`, `invoices:read`, `invoices:write`, `invoices:book`,
-   `journal:read`, `documents:read`.
-3. Sæt nøglen som `NUMINA_API_KEY` og genstart.
-4. Under **Opsætning** vælges salgskonto, momskode (standard: ingen moms) og eventuelt tekst på fakturaen.
-5. Under **Kunder** kan eksisterende kunder hentes fra Numina. Nye kunder oprettes i Numina ved første faktura.
+```sh
+export CLOUDFLARE_API_TOKEN=… CLOUDFLARE_ACCOUNT_ID=…
+npx wrangler d1 migrations apply yourguide --remote   # kun ved nye migrations
+npx wrangler pages deploy --project-name yourguide --branch main
+(cd workers/cron && npx wrangler deploy)               # kun ved ændringer i cron-workeren
+```
 
-Koblingen er bygget efter Numinas offentlige API-beskrivelse og testet mod et efterlignet API.
-Den er ikke kørt mod en rigtig Numina-konto endnu: test første gang med "kun kladde".
-
-## Data og backup
-
-Turregistret ligger i én fil, `DATA_DIR/yourguide.json`. Ved dagens første ændring gemmes en kopi som
-`backup-ÅÅÅÅ-MM-DD.json`, og de seneste 30 beholdes.
-
-Arkivet fra Numina ligger i `DATA_DIR/arkiv/`. Det er ikke et lovkrav, når Numina bruges (backupkravet
-påhviler det registrerede system), men det sikrer en egen kopi af de 5 års regnskabsmateriale, hvis Numina
-lukker eller der skiftes system. Download zip-filen fra **Opsætning** jævnligt og læg den et andet sted,
-fx i OneDrive eller iCloud.
-
-## Drift
-
-Appen er én Node-proces og kan køre hvor som helst med en fast disk og HTTPS foran (fx en lille VPS
-eller Fly.io). `Dockerfile` følger med; montér et volumen på `/data`. HTTPS er nødvendigt: adgangskoden og
-kalenderlinket må ikke sendes ukrypteret.
+Hemmeligheder i Pages-projektet (`wrangler pages secret put NAVN --project-name yourguide`):
+`SESSION_SECRET`, `CRON_KEY`, `GOOGLE_SA_JSON`, `NUMINA_API_KEY` og valgfrit `ANTHROPIC_API_KEY`.
+Cron-workeren har samme `CRON_KEY`.

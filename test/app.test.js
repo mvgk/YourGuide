@@ -75,7 +75,7 @@ test('ture spejles til kalenderen "Ture" og fjernes igen', async () => {
   assert.equal(t.status, 201);
   const cal = w.calendars.find((x) => x.summary === 'Ture');
   assert.ok(cal, 'kalenderen "Ture" er oprettet');
-  const ev = w.events.get(`${cal.id}/yg${t.json.id.replace(/-/g, '')}`);
+  const ev = w.events.get(`${cal.id}/tur${t.json.id.replace(/-/g, '')}`);
   assert.equal(ev.summary, 'Stadtführung – Nordreisen GmbH (25 pers.)');
   assert.deepEqual(ev.start, { dateTime: '2026-06-14T10:00:00', timeZone: 'Europe/Copenhagen' });
   assert.equal(ev.status, 'confirmed');
@@ -132,7 +132,7 @@ test('indbakke: forespørgsler bliver til ture, resten springes over, intet beha
   assert.equal(cust.currency, 'EUR');
   assert.equal(cust.language, 'de');
   const cal = w.calendars.find((x) => x.summary === 'Ture');
-  assert.match(w.events.get(`${cal.id}/yg${tour.id.replace(/-/g, '')}`).summary, /^\(\?\) Byvandring/);
+  assert.match(w.events.get(`${cal.id}/tur${tour.id.replace(/-/g, '')}`).summary, /^\(\?\) Byvandring/);
 
   assert.deepEqual(s.mails.map((m) => [m.id, m.kind, m.note]), [['m3', 'ubehandlet', 'Forespørgsel uden dato']]);
 
@@ -142,11 +142,12 @@ test('indbakke: forespørgsler bliver til ture, resten springes over, intet beha
 
   // Uden API-nøgle havner nye mails på listen til manuel behandling.
   w.inbox.push({ id: 'm4', threadId: 't4', from: 'x@firma.dk', subject: 'Tur i maj', date: '2026-06-19T11:00:00Z', body: 'Hej' });
+  w.inbox.push({ id: 'm5', threadId: 't5', from: 'Google <no-reply@accounts.google.com>', subject: 'Sikkerhed', date: '2026-06-19T11:00:00Z', body: 'x' });
   const key = env.ANTHROPIC_API_KEY;
   delete env.ANTHROPIC_API_KEY;
   const r3 = await call('POST', '/api/inbox');
   env.ANTHROPIC_API_KEY = key;
-  assert.equal(r3.json.manual, 1);
+  assert.equal(r3.json.manual, 1, 'no-reply-afsendere springes over');
   assert.ok((await state()).mails.some((m) => m.id === 'm4'));
   await call('POST', '/api/mails/m4/ignore');
   assert.ok(!(await state()).mails.some((m) => m.id === 'm4'));

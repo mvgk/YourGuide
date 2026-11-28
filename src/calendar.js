@@ -4,7 +4,8 @@
 export const CALENDAR_NAME = 'Ture';
 const TZ = 'Europe/Copenhagen';
 
-export const eventId = (tourId) => `yg${tourId.replace(/-/g, '')}`;
+// Google kræver id'er af tegnene a-v og 0-9 (base32hex).
+export const eventId = (tourId) => `tur${tourId.replace(/-/g, '')}`;
 
 function plusHours(time, hours) {
   const [h, m] = time.split(':').map(Number);
@@ -58,6 +59,7 @@ export async function syncTour({ google, repo, mailbox, appUrl }, tour, { delete
     } else {
       await google.upsertEvent(mailbox, cal, tourEvent(tour, await repo.customer(tour.customerId), appUrl));
     }
+    if ((await repo.sync()).calendarError) await repo.updateSync({ calendarError: null });
   } catch (err) {
     await repo.updateSync({ calendarError: `${new Date().toISOString().slice(0, 16)}: ${err.message}` });
   }
