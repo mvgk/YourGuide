@@ -12,14 +12,16 @@ function csv(rows, cols) {
   return `﻿${[cols.join(';'), ...rows.map((r) => cols.map((c) => cell(r[c])).join(';'))].join('\r\n')}\r\n`;
 }
 
-async function folders({ google, repo, user }) {
+// Arkivet ligger i den delte drev "YourGuide regnskab" (ARCHIVE_DRIVE_ID), så det ejes af
+// organisationen og ikke af en enkelt brugerkonto.
+async function folders({ google, repo, user, driveId }) {
   let f = await repo.kvGet('archiveFolders');
   if (!f) {
-    const root = await google.ensureFolder(user, FOLDER);
+    const root = await google.ensureFolder(user, FOLDER, null, driveId);
     f = await repo.kvSet('archiveFolders', {
       root,
-      fakturaer: await google.ensureFolder(user, 'Fakturaer', root),
-      bilag: await google.ensureFolder(user, 'Bilag', root),
+      fakturaer: await google.ensureFolder(user, 'Fakturaer', root, driveId),
+      bilag: await google.ensureFolder(user, 'Bilag', root, driveId),
     });
   }
   return f;
@@ -42,7 +44,7 @@ async function putFixed(ctx, key, name, parent, mimeType, data) {
 
 export async function runArchive({ env, repo, google, numina, today, pdfDelayMs = 1100 }) {
   const user = env.MAILBOX;
-  const ctx = { google, repo, user };
+  const ctx = { google, repo, user, driveId: env.ARCHIVE_DRIVE_ID || null };
   const f = await folders(ctx);
   const summary = { posteringer: 0, fakturaer: 0, nyePdf: 0, nyeBilag: 0 };
 

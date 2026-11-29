@@ -11,6 +11,9 @@ nøgler ligger i 1Password-boksen **YourGuide** og som miljøvariabler i Claude-
   `wrangler.toml`; redirect-adresser `https://app.yourguide.dk/`, `https://yourguide-9m6.pages.dev/`, `http://localhost:8788/`).
   Kontaktadresse på samtykkeskærmen er eva@yourguide.dk. markus@yourguide.dk skal over på Cloud Identity Free
   (ingen postkasse) og logger derfor ind med Google.
+- **Arkiv:** delt drev "YourGuide regnskab" (id `0AASuK9AEIgzhUk9PVA`, ejet af organisationen; eva@ og markus@ er
+  administratorer). Mappen "YourGuide arkiv" har Numina-data (natligt), turregistret og "e-conomic 2018-2026"
+  (CSV-eksport af alle regnskabsår, hentet 29.11.2026). Mangler: bilag-PDF'er og salgsfakturaer som PDF fra e-conomic.
 - **Database:** Cloudflare D1 `yourguide` i Vesteuropa (id `5561a35f-fe7d-4c52-b7f3-58397a917e43`).
 - **Cron:** worker `yourguide-cron` (ingen offentlig URL) kalder `/api/cron` hvert kvarter med `CRON_KEY`.
 - **Hemmeligheder i Pages:** `SESSION_SECRET`, `CRON_KEY` (tilfældige, kun i Cloudflare), `GOOGLE_SA_JSON`,

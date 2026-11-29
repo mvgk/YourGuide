@@ -135,12 +135,15 @@ export class Google {
   }
 
   // ---------- Drive ----------
-  async ensureFolder(user, name, parent = null) {
-    const q = [`name = '${name.replace(/'/g, "\\'")}'`, "mimeType = 'application/vnd.google-apps.folder'", 'trashed = false', parent ? `'${parent}' in parents` : "'root' in parents"].join(' and ');
-    const r = await this.call('drive', user, 'GET', `https://www.googleapis.com/drive/v3/files?${new URLSearchParams({ q, fields: 'files(id,name)' })}`);
+  // `driveId` = en delt drev; uden den bruges brugerens Min Drev.
+  async ensureFolder(user, name, parent = null, driveId = null) {
+    const where = parent ?? driveId ?? 'root';
+    const q = [`name = '${name.replace(/'/g, "\\'")}'`, "mimeType = 'application/vnd.google-apps.folder'", 'trashed = false', `'${where}' in parents`].join(' and ');
+    const params = new URLSearchParams({ q, fields: 'files(id,name)', supportsAllDrives: 'true', includeItemsFromAllDrives: 'true', ...(driveId ? { corpora: 'drive', driveId } : {}) });
+    const r = await this.call('drive', user, 'GET', `https://www.googleapis.com/drive/v3/files?${params}`);
     if (r.files?.length) return r.files[0].id;
-    const f = await this.call('drive', user, 'POST', 'https://www.googleapis.com/drive/v3/files', {
-      json: { name, mimeType: 'application/vnd.google-apps.folder', ...(parent ? { parents: [parent] } : {}) },
+    const f = await this.call('drive', user, 'POST', 'https://www.googleapis.com/drive/v3/files?supportsAllDrives=true', {
+      json: { name, mimeType: 'application/vnd.google-apps.folder', ...(where !== 'root' ? { parents: [where] } : {}) },
     });
     return f.id;
   }
@@ -152,13 +155,13 @@ export class Google {
     const bytes = typeof data === 'string' ? enc.encode(data) : new Uint8Array(data);
     const body = new Uint8Array(head.length + bytes.length + tail.length);
     body.set(head, 0); body.set(bytes, head.length); body.set(tail, head.length + bytes.length);
-    const f = await this.call('drive', user, 'POST', 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id', {
+    const f = await this.call('drive', user, 'POST', 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id', {
       body, headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
     });
     return f.id;
   }
   async replaceFile(user, fileId, { mimeType, data }) {
-    await this.call('drive', user, 'PATCH', `https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media`, {
+    await this.call('drive', user, 'PATCH', `https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media&supportsAllDrives=true`, {
       body: typeof data === 'string' ? enc.encode(data) : data, headers: { 'Content-Type': mimeType },
     });
   }
