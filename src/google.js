@@ -160,6 +160,28 @@ export class Google {
     });
     return f.id;
   }
+  // Filer (ikke mapper) direkte i en mappe, ældste først.
+  async listFiles(user, folderId, driveId = null) {
+    const params = new URLSearchParams({
+      q: `'${folderId}' in parents and trashed = false and mimeType != 'application/vnd.google-apps.folder'`,
+      fields: 'files(id,name,mimeType,size)', orderBy: 'createdTime', pageSize: '50',
+      supportsAllDrives: 'true', includeItemsFromAllDrives: 'true', ...(driveId ? { corpora: 'drive', driveId } : {}),
+    });
+    return (await this.call('drive', user, 'GET', `https://www.googleapis.com/drive/v3/files?${params}`)).files ?? [];
+  }
+  async download(user, fileId) {
+    const res = await this.call('drive', user, 'GET', `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media&supportsAllDrives=true`, { raw: true });
+    if (!res.ok) throw new GoogleError(`Google drive svarede ${res.status} ved hentning af fil`, res.status);
+    return new Uint8Array(await res.arrayBuffer());
+  }
+  async moveFile(user, fileId, from, to) {
+    await this.call('drive', user, 'PATCH', `https://www.googleapis.com/drive/v3/files/${fileId}?addParents=${to}&removeParents=${from}&supportsAllDrives=true&fields=id`, { json: {} });
+  }
+  async getAttachment(user, messageId, attachmentId) {
+    const r = await this.call('gmail', user, 'GET', `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`);
+    return Uint8Array.from(atob(r.data.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+  }
+
   async replaceFile(user, fileId, { mimeType, data }) {
     await this.call('drive', user, 'PATCH', `https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media&supportsAllDrives=true`, {
       body: typeof data === 'string' ? enc.encode(data) : data, headers: { 'Content-Type': mimeType },

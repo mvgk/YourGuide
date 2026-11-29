@@ -98,3 +98,26 @@ https://www.googleapis.com/auth/admin.directory.user,https://www.googleapis.com/
 - **Mangler i Evas rigtige Numina:** sæt udlægskonto (mellemregning med indehaver) og tjek, om Numina
   laver kladder på bankposter fra bankforbindelsen. Gør den ikke, ender firmakort-bilag som
   `numina_kladde` til afstemning i Numina, i stedet for at blive bogført helt automatisk.
+
+## Bilagsimport fra mail og Drev (bygget 29.11.2026)
+
+- **Mail:** mærket "Bilag" i Gmail (oprettes automatisk i eva@ og markus@) eller videresendt til
+  `eva+bilag@yourguide.dk`. PDF/JPG/PNG-vedhæftninger hentes; billeder under 20 KB (logoer) springes over.
+  Mails uden fil får mærket "Bilag/Uden fil" og en notifikation; importerede får "Bilag/Importeret".
+- **Drev:** mappen "Bilag til import" i det delte drev. Importerede filer flyttes til "Importeret",
+  andre formater (fx HEIC) til "Kunne ikke importeres".
+- "privat" eller "udlæg" i emne/filnavn → udlæg. Op til 5 bilag pr. kørsel (cron hvert kvarter) eller
+  knappen "Hent bilag nu" under Bilag. Faste id'er pr. kilde, så intet importeres to gange.
+- **Mulige dubletter:** samme dato, beløb, valuta og første ord i leverandøren som et gemt bilag → kladde
+  "Ligner et bilag, der allerede er gemt". Eva kasserer eller godkender.
+- Testet live: mail til eva+bilag@ (Rundetaarn, venter på bank), Cafe Oscar-PDF og museumsfoto fra Drev.
+
+## 2026 genskabt i sandkassen (øvelse 29.11.2026)
+
+- `tools/rebuild-2026.mjs` lægger e-conomics 2026-fakturaer i Numina: 21 kunder (land udledt, hvor
+  e-conomic manglede det), 43 fakturaer bogført med oprindelig dato, valuta og e-conomics kurs, og
+  kreditnota 493 som kreditnota på 492. Ingen sendes (ingen `delivery`; sandkassen kan heller ikke sende).
+- Kontrol: omsætning 2026 i Numina (konto 1030) = 247.135,46 kr. = e-conomics BeloebDKK for 2026.
+- e-conomic nr. 456-499 → sandkassens nr. 4-47 (1-3 er gamle testfakturaer).
+- Mangler for et fuldt 2026: bankposteringer (betalinger og udgifter) og primosaldi 1.1.2026. Det kommer
+  med bankforbindelsen i Evas rigtige Numina; samme script køres der.

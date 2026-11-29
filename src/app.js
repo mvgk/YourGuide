@@ -9,6 +9,7 @@ import { syncTour, conflicts, resyncAll } from './calendar.js';
 import { NOTIFY_TYPES, getPrefs, setPrefs, notify, nextNotification, subscribe, unsubscribe, deviceCount, scheduled } from './notify.js';
 import { scanInbox } from './inbox.js';
 import { runArchive } from './archive.js';
+import { runImport } from './bilagImport.js';
 import { receiveBilag, bookBilag, runBilag, monthlyReport, fileFromNumina, MIME, MAX_BYTES } from './bilag.js';
 
 const PAYMENT_SYNC_MS = 6 * 3600 * 1000;
@@ -234,6 +235,7 @@ export async function cron(ctx) {
   if (ctx.numina && (!sync.lastPaymentSync || t - new Date(sync.lastPaymentSync) >= PAYMENT_SYNC_MS)) await step('payments', () => syncPayments(ctx));
   const archivedToday = sync.lastArchive && cphDate(new Date(sync.lastArchive)) === cphDate(t);
   if (ctx.google && ctx.env.MAILBOX && !archivedToday && cphHour(t) >= 2) await step('archive', () => archive(ctx));
+  if (ctx.numina) await step('bilagimport', () => runImport(ctx));
   if (ctx.numina) await step('bilag', () => runBilag(ctx));
   await step('bilagsliste', () => monthlyReport(ctx));
   await step('notify', () => scheduled(ctx));
@@ -449,6 +451,11 @@ async function bilagRoute(ctx, req, user, id, action) {
     if (!data.length) throw new HttpError(400, 'Tom fil');
     if (data.length > MAX_BYTES) throw new HttpError(413, 'Filen er større end 10 MB');
     return receiveBilag(ctx, { id: bid, data, mime, paid: req.headers.get('x-paid'), user });
+  }
+  if (id === 'import' && method === 'POST') {
+    requireNumina(ctx);
+    const imported = await runImport(ctx);
+    return { imported, booking: await runBilag(ctx) };
   }
   const b = id && (await repo.bilag(id));
   if (!b) throw new HttpError(404, 'Bilaget findes ikke');

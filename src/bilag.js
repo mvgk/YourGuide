@@ -122,14 +122,14 @@ async function driveCopy(ctx, b, data) {
 
 // Det, telefonen kalder. Kaster kun, hvis Numina ikke har fået filen; så beholder telefonen
 // billedet og prøver igen. Fejler Drive eller læsningen, svares "modtaget", og cron prøver igen.
-export async function receiveBilag(ctx, { id, data, mime, paid, user }) {
+export async function receiveBilag(ctx, { id, data, mime, paid, user, source = { type: 'app' } }) {
   const { repo, numina } = ctx;
   let b = await repo.bilag(id);
   if (b && b.status !== 'modtaget') return b;
   const sha = await sha256(data);
   const dup = await repo.bilagBySha(sha);
   if (dup && dup.id !== id) return { ...dup, duplicate: true };
-  if (!b) b = await repo.addBilag({ id, createdAt: ctx.now().toISOString(), createdBy: user, status: 'modtaget', sha256: sha, mime, size: data.length, paid: paid === 'privat' ? 'privat' : 'bank' });
+  if (!b) b = await repo.addBilag({ id, createdAt: ctx.now().toISOString(), createdBy: user, status: 'modtaget', sha256: sha, mime, size: data.length, paid: paid === 'privat' ? 'privat' : 'bank', data: { source } });
 
   if (!b.numina_attachment_id) {
     const up = await numina.uploadAttachment({ data, mime, name: `bilag-${id.slice(0, 8)}.${MIME[mime]}` });
@@ -213,6 +213,17 @@ async function bankCandidates(ctx, r, dkk, matchDays) {
   });
 }
 
+// Samme køb kan komme ind to gange, fx som foto og som mail. Samme dato, beløb og valuta og
+// samme første ord i leverandørens navn regnes som en mulig dublet; Eva afgør det.
+const firstWord = (x) => String(x ?? '').toLowerCase().match(/[\p{L}\p{N}]+/u)?.[0] ?? '';
+async function sameContent(repo, b) {
+  const r = b.data.read;
+  const others = await repo.bilagList({ status: ['gemt', 'kladde', 'numina_kladde', 'bogfoert'], limit: 500 });
+  return others.find((o) => o.id !== b.id && o.created_at <= b.created_at && o.data.read
+    && o.data.read.date === r.date && o.data.read.total === r.total && o.data.read.currency === r.currency
+    && firstWord(o.data.read.supplier) === firstWord(r.supplier)) ?? null;
+}
+
 // `manual`: Eva har godkendt kladden i appen; så springes kontrollen af konto og bilagstype over.
 export async function bookBilag(ctx, b, { manual = false } = {}) {
   const { repo, numina } = ctx;
@@ -224,6 +235,8 @@ export async function bookBilag(ctx, b, { manual = false } = {}) {
   if (!account) return kladde(ctx, b, 'Vælg konto');
   if (manual && !b.data.approved) b = await repo.updateBilag(b.id, { data: { approved: true } });
   if (!manual && !b.data.approved) {
+    const twin = await sameContent(repo, b);
+    if (twin) return kladde(ctx, b, `Ligner et bilag, der allerede er gemt (${twin.data.read.supplier}, ${twin.created_at.slice(0, 10)}). Kassér det, hvis det er det samme.`, { twinId: twin.id });
     if (!settings.autoBook) return kladde(ctx, b, 'Automatisk bogføring er slået fra');
     if (r.private_suspect) return kladde(ctx, b, 'Ligner en privat udgift');
     if (!['kvittering', 'faktura', 'kortnota'].includes(r.document_type)) return kladde(ctx, b, `Bilaget er en ${r.document_type.replace('ae', 'æ')}, ikke en kvittering eller faktura`);

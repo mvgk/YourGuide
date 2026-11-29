@@ -44,6 +44,7 @@ export function world() {
     events: new Map(),  // `${cal}/${id}` -> event
     busy: [],
     drive: new Map(),   // id -> {name, parents, mimeType, data}
+    bilagMails: [],
     receipts: new Map(), // filindhold -> bilagsudtræk fra Claude
     fx: { EUR: 7.46 },
     failUpload: false,
@@ -85,6 +86,27 @@ export function world() {
     }
     if (key === 'POST oauth2.googleapis.com/token') return json(200, { access_token: `tok-${++n}`, expires_in: 3600 });
     if (url.host === 'gmail.googleapis.com') {
+      w.labels ??= [];
+      if (url.pathname.endsWith('/labels')) {
+        if (method === 'GET') return json(200, { labels: w.labels });
+        const l = { id: `lbl-${++n}`, name: body.name, user: url.pathname }; w.labels.push(l); return json(200, l);
+      }
+      const mod = /\/messages\/([^/]+)\/modify$/.exec(url.pathname);
+      if (mod) { const m = w.bilagMails.find((x) => x.id === mod[1]); const names = body.addLabelIds.map((i) => w.labels.find((l) => l.id === i).name); m.labels.push(...names); return json(200, {}); }
+      const at = /\/messages\/([^/]+)\/attachments\/([^/]+)$/.exec(url.pathname);
+      if (at) { const m = w.bilagMails.find((x) => x.id === at[1]); const f = m.files.find((x) => x.attId === at[2]); return json(200, { data: Buffer.from(f.data, 'latin1').toString('base64url'), size: f.data.length }); }
+      if (method === 'GET' && url.pathname.endsWith('/messages') && /bilag/.test(url.searchParams.get('q') ?? '')) {
+        w.lastBilagQuery = url.searchParams.get('q');
+        const list = w.bilagMails.filter((m) => !m.labels.some((l) => l.startsWith('Bilag/')));
+        return json(200, { messages: list.map((m) => ({ id: m.id, threadId: m.id })) });
+      }
+      const bm = /\/messages\/([^/]+)$/.exec(url.pathname);
+      const bmsg = bm && w.bilagMails.find((x) => x.id === decodeURIComponent(bm[1]));
+      if (bmsg) {
+        return json(200, { id: bmsg.id, threadId: bmsg.id, payload: { mimeType: 'multipart/mixed', headers: [{ name: 'Subject', value: bmsg.subject }, { name: 'From', value: 'shop@example.com' }],
+          parts: [{ partId: '0', mimeType: 'text/plain', filename: '', body: { data: b64url('Tak for købet') } },
+            ...bmsg.files.map((f, i) => ({ partId: String(i + 1), mimeType: f.mime, filename: f.name, body: { attachmentId: f.attId, size: f.size ?? f.data.length } }))] } });
+      }
       if (key.endsWith('/messages/send')) { w.sent.push(body); return json(200, { id: `sent-${++n}` }); }
       if (key.endsWith('/drafts')) { w.drafts.push(body); return json(200, { id: `draft-${++n}` }); }
       if (method === 'GET' && url.pathname.endsWith('/messages')) return json(200, { messages: w.inbox.map((m) => ({ id: m.id, threadId: m.threadId })) });
@@ -112,6 +134,18 @@ export function world() {
       }
     }
     if (url.host === 'www.googleapis.com' && url.pathname.startsWith('/drive/v3/files')) {
+      const fid = url.pathname.split('/')[4];
+      if (method === 'GET' && fid && url.searchParams.get('alt') === 'media') return new Response(Buffer.from(w.drive.get(fid).data, 'latin1'), { status: 200 });
+      if (method === 'PATCH' && fid) {
+        const f = w.drive.get(fid);
+        f.parents = [...(f.parents ?? []).filter((x) => x !== url.searchParams.get('removeParents')), url.searchParams.get('addParents')];
+        return json(200, { id: fid });
+      }
+      if (method === 'GET' && /mimeType != /.test(url.searchParams.get('q') ?? '')) {
+        const parent = /'([^']+)' in parents/.exec(url.searchParams.get('q'))[1];
+        const files = [...w.drive].filter(([, f]) => f.parents?.includes(parent) && f.mimeType !== 'application/vnd.google-apps.folder').map(([id, f]) => ({ id, name: f.name, mimeType: f.mimeType, size: String(f.data?.length ?? 0) }));
+        return json(200, { files });
+      }
       if (method === 'GET') {
         const name = /name = '([^']+)'/.exec(url.searchParams.get('q'))?.[1];
         const files = [...w.drive].filter(([, f]) => f.name === name && f.mimeType === 'application/vnd.google-apps.folder').map(([id, f]) => ({ id, name: f.name }));

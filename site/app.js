@@ -394,7 +394,8 @@ function bilagNotice() {
 function bilagRow(b) {
   const r = b.data.read ?? {};
   const title = r.supplier ? `${r.supplier}` : b.status === 'ulaeselig' ? (b.data.problem ?? 'Ulæseligt bilag') : 'Bilag';
-  const meta = [r.date && fmtDate(r.date), r.description, b.data.account && accountName(b.data.account), b.paid === 'privat' && 'udlæg'].filter(Boolean).join(' · ');
+  const src = { mail: 'fra mail', drev: 'fra Drev' }[b.data.source?.type];
+  const meta = [r.date && fmtDate(r.date), r.description, b.data.account && accountName(b.data.account), b.paid === 'privat' && 'udlæg', src].filter(Boolean).join(' · ');
   const note = b.status === 'kladde' || b.status === 'numina_kladde' ? b.data.reason : b.status === 'gemt' ? b.data.waiting : b.status === 'bogfoert' && b.data.attachmentNumber ? `Bilag ${b.data.attachmentNumber}` : '';
   return `
     <li class="row clickable" data-action="open-bilag" data-id="${esc(b.id)}">
@@ -422,6 +423,14 @@ function renderBilag() {
     <h2>Alle bilag</h2>
     <div class="card">
       ${rest.length ? `<ul class="list">${rest.map(bilagRow).join('')}</ul>` : '<div class="empty">Ingen bilag endnu.</div>'}
+    </div>
+    <h2>Bilag fra mail og filer</h2>
+    <div class="card">
+      <p class="hint"><strong>Mail:</strong> giv kvitteringsmailen mærket <em>Bilag</em> i Gmail, eller videresend den til
+        <strong>${esc((S.mailbox ?? 'eva@yourguide.dk').replace('@', '+bilag@'))}</strong>. Den vedhæftede PDF eller det vedhæftede billede hentes ind inden for et kvarter.</p>
+      <p class="hint"><strong>Filer:</strong> læg PDF, JPG eller PNG i mappen <em>Bilag til import</em> i det delte drev "YourGuide regnskab".</p>
+      <p class="hint">Står der "privat" eller "udlæg" i emnet eller filnavnet, bogføres bilaget som udlæg.</p>
+      <div class="actions"><button data-action="bilag-import">Hent bilag nu</button></div>
     </div>
     <p class="hint">Læg bilagssiden på hjemmeskærmen: åbn <a href="/bilag.html">bilagssiden</a> i Safari, tryk Del → “Føj til hjemmeskærm”.</p>`;
 }
@@ -1020,6 +1029,14 @@ document.addEventListener('click', (e) => {
         await api('POST', 'ics-token');
         await reload();
       }, 'Ny adresse lavet');
+    case 'bilag-import':
+      el.disabled = true;
+      return run(async () => {
+        const { imported: r } = await api('POST', 'bilag/import');
+        const n = (r.drev?.length ?? 0) + (r.mail?.length ?? 0);
+        toast(n ? `${n} bilag hentet` : r.udenFil?.length ? `${r.udenFil.length} mail uden vedhæftet fil` : 'Ingen nye bilag');
+        await reload();
+      });
     case 'open-bilag': return bilagDialog(S.bilag.find((b) => b.id === id));
     case 'discard-bilag':
       if (!confirm('Kassér bilaget? Det bliver ikke bogført. Gem papiret, hvis det er et rigtigt bilag.')) return undefined;

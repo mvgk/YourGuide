@@ -61,11 +61,18 @@ test('bilag: gemmes i Numina og Drive, læses, venter på bankposten og bogføre
   // Samme id igen (telefonen fik ikke svaret): intet nyt.
   assert.equal((await upload('foto-dsb', { id })).json.id, id);
   // Samme billede med nyt id: dublet.
+  // Samme køb igen som et andet billede (fx kvitteringen fra mailen): mulig dublet → kladde.
+  w.receipts.set('foto-dsb-igen', receipt({ supplier: 'DSB Kundecenter' }));
+  const twin = await upload('foto-dsb-igen');
+  assert.equal(twin.json.status, 'kladde');
+  assert.match(twin.json.data.reason, /Ligner et bilag/);
+  assert.equal(twin.json.data.twinId, id);
+  assert.equal((await call('POST', `/api/bilag/${twin.json.id}/discard`)).json.status, 'kasseret');
   const dup = await upload('foto-dsb');
   assert.equal(dup.json.duplicate, true);
   assert.equal(dup.json.id, id);
-  assert.equal(w.numina.uploads.length, 1);
-  assert.equal(w.receiptCalls, 1);
+  assert.equal(w.numina.uploads.length, 2, 'kun den første og "tvillingen"');
+  assert.equal(w.receiptCalls, 2);
 
   // Bankposten kommer med Numinas egen kladde på.
   w.numina.journals.set('je-99', { id: 'je-99', state: 'draft', attachment: null, lines: [{ account_number: 5820, amount: -84 }, { account_number: 9999, amount: 84 }] });
@@ -174,4 +181,40 @@ test('bilag: månedsliste til Eva den 1. og kun én gang', async () => {
   assert.match(mail, /Subject: =\?UTF-8\?B\?|Subject: Bilag 2026-06/);
   await cron();
   assert.equal(w.sent.length, before + 1);
+});
+
+test('bilagsimport: filer i Drive-mappen og mails med mærket "Bilag" hentes ind én gang', async () => {
+  clock = new Date('2026-06-22T10:00:00Z');
+  w.receipts.set('pdf-forsikring', receipt({ supplier: 'Tryg', total: 1250, document_type: 'faktura', description: 'Erhvervsforsikring', account_number: 3650, date: '2026-06-21' }));
+  w.receipts.set('foto-udlaeg', receipt({ supplier: 'Rejsekort', total: 200, description: 'Optankning', date: '2026-06-21' }));
+  w.receipts.set('mail-kvittering', receipt({ supplier: 'Boghandel', total: 349, description: 'Guidebog', account_number: 3661, date: '2026-06-21' }));
+  // Første kørsel opretter mappen "Bilag til import".
+  await cron();
+  const folders = (await env.DB.prepare("SELECT value FROM kv WHERE key = 'importFolders'").first());
+  const f = JSON.parse(folders.value);
+  w.drive.set('imp-1', { name: 'forsikring.pdf', mimeType: 'application/pdf', parents: [f.root], data: 'pdf-forsikring' });
+  w.drive.set('imp-2', { name: 'rejsekort privat.jpg', mimeType: 'image/jpeg', parents: [f.root], data: 'foto-udlaeg' });
+  w.drive.set('imp-3', { name: 'billede.heic', mimeType: 'image/heic', parents: [f.root], data: 'x' });
+  w.bilagMails.push({ id: 'bm-1', subject: 'Din kvittering', labels: [], files: [{ name: 'kvittering.pdf', mime: 'application/pdf', attId: 'att-a', data: 'mail-kvittering' }, { name: 'logo.png', mime: 'image/png', attId: 'att-b', data: 'lille', size: 900 }] });
+  w.bilagMails.push({ id: 'bm-2', subject: 'Ordrebekræftelse', labels: [], files: [] });
+
+  const r = (await cron()).json.bilagimport;
+  assert.deepEqual(r.drev, ['forsikring.pdf: gemt', 'rejsekort privat.jpg: bogfoert']);
+  assert.deepEqual(r.afvist, ['billede.heic: kun PDF, JPG og PNG']);
+  assert.deepEqual(r.mail, ['kvittering.pdf: gemt'], 'logoet springes over');
+  assert.deepEqual(r.udenFil, ['Ordrebekræftelse']);
+  assert.match(w.lastBilagQuery, /label:bilag OR deliveredto:markus\+bilag@yourguide\.dk/, "begge postkasser gennemgås");
+  assert.deepEqual(w.drive.get('imp-1').parents, [f.done]);
+  assert.deepEqual(w.drive.get('imp-3').parents, [f.failed]);
+  assert.deepEqual(w.bilagMails[0].labels, ['Bilag/Importeret']);
+  assert.deepEqual(w.bilagMails[1].labels, ['Bilag/Uden fil']);
+
+  const list = (await call('GET', '/api/bilag')).json.bilag;
+  const privat = list.find((b) => b.data.source?.name === 'rejsekort privat.jpg');
+  assert.equal(privat.paid, 'privat');
+  assert.equal(privat.status, 'bogfoert', 'udlæg bogføres med det samme');
+  assert.equal(list.find((b) => b.data.source?.type === 'mail').data.source.subject, 'Din kvittering');
+
+  const again = (await call('POST', '/api/bilag/import')).json.imported;
+  assert.deepEqual([again.drev, again.mail], [[], []], 'intet hentes to gange');
 });
