@@ -1,0 +1,17 @@
+{
+  "name": "YourGuide Bilag",
+  "short_name": "Bilag",
+  "lang": "da",
+  "id": "/bilag",
+  "start_url": "/bilag.html",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f6f4ef",
+  "theme_color": "#a35a00",
+  "icons": [
+    { "src": "/icons/bilag-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/bilag-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/bilag-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "description": "Fotografér bilag direkte ind i regnskabet."
+}

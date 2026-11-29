@@ -14,7 +14,7 @@ function csv(rows, cols) {
 
 // Arkivet ligger i den delte drev "YourGuide regnskab" (ARCHIVE_DRIVE_ID), så det ejes af
 // organisationen og ikke af en enkelt brugerkonto.
-async function folders({ google, repo, user, driveId }) {
+export async function folders({ google, repo, user, driveId }) {
   let f = await repo.kvGet('archiveFolders');
   if (!f) {
     const root = await google.ensureFolder(user, FOLDER, null, driveId);
@@ -77,6 +77,7 @@ export async function runArchive({ env, repo, google, numina, today, pdfDelayMs 
       for (const file of files) {
         const key = `bilag:${a.id}:${file.id}`;
         if (await repo.archived(key)) continue;
+        if (await repo.archived(`bilag-att:${a.id}`)) continue; // fotograferet i appen: kopien ligger der allerede
         const name = safe(`${a.booked_accounting_year ?? a.year ?? 'x'}-${a.attachment_number ?? 'x'}-${file.file_name ?? file.id}`);
         const data = await numina.binary(`/v1/attachments/${a.id}/files/${file.id}`);
         await repo.markArchived(key, await google.uploadFile(user, { name, parent: f.bilag, mimeType: 'application/octet-stream', data }), name);

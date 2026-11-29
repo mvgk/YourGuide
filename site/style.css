@@ -74,3 +74,31 @@ fieldset.extras legend { font-size: .8125rem; color: var(--muted); padding: 0 4p
 button.google { width: 100%; margin-top: 8px; font-weight: 600; }
 .or { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: .8125rem; margin: 16px 0 4px; }
 .or::before, .or::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+
+/* ---------- Bilag ---------- */
+.bilag-page main { padding-bottom: 40px; }
+.capture { margin-top: 14px; }
+.shoot { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; min-height: 150px; border-radius: 16px;
+  background: var(--accent); color: var(--accent-ink); font-size: 1.2rem; font-weight: 650; cursor: pointer; margin: 0; user-select: none; }
+.shoot:active { filter: brightness(.92); }
+.shoot-icon { font-size: 2.6rem; line-height: 1; }
+.btn.pick { display: block; text-align: center; margin-top: 10px; color: var(--ink); font-size: 1rem; }
+fieldset.paid { border: 1px solid var(--line); border-radius: 12px; display: flex; gap: 6px; padding: 6px; margin: 12px 0 0; background: var(--card); }
+fieldset.paid label { flex: 1; margin: 0; text-align: center; padding: 8px 6px; border-radius: 8px; color: var(--ink); font-size: .9375rem; cursor: pointer; }
+fieldset.paid label:has(input:checked) { background: var(--bg); font-weight: 600; outline: 2px solid var(--accent); }
+fieldset.paid input { width: auto; position: absolute; opacity: 0; }
+label.pages { display: flex; gap: 8px; align-items: center; color: var(--ink); font-size: .9375rem; margin-top: 12px; }
+label.pages input { width: auto; }
+.bilag-list { list-style: none; padding: 0; margin: 0; }
+.bilag { display: grid; grid-template-columns: 2rem 1fr; gap: 10px; padding: 12px; margin: 8px 0; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+.bilag .mark { font-size: 1.4rem; line-height: 1.2; }
+.bilag .title { font-weight: 600; overflow-wrap: anywhere; }
+.bilag .meta { color: var(--muted); font-size: .875rem; overflow-wrap: anywhere; }
+.bilag.ok { border-color: color-mix(in srgb, var(--s-betalt) 45%, var(--line)); }
+.bilag.bad { border-color: var(--danger); }
+.bilag.bad .title { color: var(--danger); }
+.bilag .actions { margin-top: 8px; }
+.s-kladde, .s-numina_kladde, .s-modtaget { color: var(--warn); } .s-bogfoert, .s-gemt { color: var(--s-betalt); } .s-ulaeselig { color: var(--danger); } .s-kasseret { color: var(--s-aflyst); }
+img.bilag-preview { max-width: 100%; max-height: 60dvh; display: block; margin: 10px auto; border-radius: 8px; border: 1px solid var(--line); }
+a.card.notice { display: block; color: inherit; text-decoration: none; border-color: var(--warn); }
+a.card.notice .hint { display: block; }

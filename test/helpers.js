@@ -44,7 +44,10 @@ export function world() {
     events: new Map(),  // `${cal}/${id}` -> event
     busy: [],
     drive: new Map(),   // id -> {name, parents, mimeType, data}
-    numina: { paid: false, invoices: [], actions: [], ledger: [{ id: 'le-1', date: '2026-06-20', entry_number: 1, account_number: 1000, text: 'Faktura 1001', amount: -320, currency: 'EUR' }] },
+    receipts: new Map(), // filindhold -> bilagsudtræk fra Claude
+    fx: { EUR: 7.46 },
+    failUpload: false,
+    numina: { uploads: [], bank: [], journals: new Map(), paid: false, invoices: [], actions: [], ledger: [{ id: 'le-1', date: '2026-06-20', entry_number: 1, account_number: 1000, text: 'Faktura 1001', amount: -320, currency: 'EUR' }] },
     extractions: new Map(), // mail-id -> booking-udtræk
     failSend: false,
     idTokens: new Map(),
@@ -59,10 +62,15 @@ export function world() {
     const method = (init.method ?? req?.method ?? 'GET').toUpperCase();
     const headers = new Headers(init.headers ?? req?.headers ?? {});
     let bodyText = null;
-    if (init.body != null) bodyText = typeof init.body === 'string' ? init.body : init.body instanceof URLSearchParams ? init.body.toString() : Buffer.from(init.body).toString('latin1');
+    let form = null;
+    if (init.body instanceof FormData) {
+      form = init.body;
+      const f = form.get('file');
+      form = { file: Buffer.from(await f.arrayBuffer()).toString('latin1'), type: f.type, name: f.name, run_ocr: form.get('run_ocr') };
+    } else if (init.body != null) bodyText = typeof init.body === 'string' ? init.body : init.body instanceof URLSearchParams ? init.body.toString() : Buffer.from(init.body).toString('latin1');
     else if (req) bodyText = await req.text();
     const body = (() => { try { return JSON.parse(bodyText); } catch { return null; } })();
-    const call = { method, host: url.host, path: url.pathname, query: Object.fromEntries(url.searchParams), headers: Object.fromEntries(headers), body, bodyText };
+    const call = { method, host: url.host, path: url.pathname, query: Object.fromEntries(url.searchParams), headers: Object.fromEntries(headers), body, bodyText, form };
     w.calls.push(call);
     const key = `${method} ${url.host}${url.pathname}`;
 
@@ -121,8 +129,62 @@ export function world() {
       if (method === 'PATCH') { const id = url.pathname.split('/').pop(); w.drive.get(id).data = bodyText; return json(200, { id }); }
     }
 
+    if (url.host === 'api.frankfurter.dev') {
+      const cur = url.searchParams.get('from');
+      return w.fx[cur] ? json(200, { base: cur, date: url.pathname.split('/').pop(), rates: { DKK: w.fx[cur] } }) : json(404, { message: 'not found' });
+    }
+
     // ---- Numina ----
     if (url.host === 'api.numina.app') {
+      const N = w.numina;
+      if (key.endsWith('/v1/attachments') && method === 'POST') {
+        if (w.failUpload) return json(503, { error: 'unavailable' });
+        const dup = N.uploads.find((u) => u.file === form.file);
+        if (dup) return json(200, { attachment: { id: dup.id }, duplicate: true });
+        const a = { id: `att-${N.uploads.length + 1}`, file: form.file, type: form.type, name: form.name, ocr: form.run_ocr };
+        N.uploads.push(a);
+        return json(201, { attachment: { id: a.id }, duplicate: false });
+      }
+      const att = /\/v1\/attachments\/(att-\d+)(?:\/files\/(f-\d+))?$/.exec(url.pathname);
+      if (att && method === 'GET') {
+        const a = N.uploads.find((u) => u.id === att[1]);
+        if (att[2]) return new Response(Buffer.from(a.file, 'latin1'), { status: 200 });
+        return json(200, { id: a.id, files: [{ id: 'f-1', file_name: a.name }] });
+      }
+      if (key.endsWith('/v1/bank-transactions')) {
+        const q = url.searchParams;
+        const list = N.bank.filter((t) => (!q.get('from_date') || t.date >= q.get('from_date')) && (!q.get('to_date') || t.date <= q.get('to_date')) && (!q.get('state') || t.state === q.get('state')));
+        return json(200, { bank_transactions: list, has_more: false, next_offset: null });
+      }
+      if (key.endsWith('/v1/journal-entries') && method === 'POST') {
+        const ref = body.external_reference;
+        const existing = ref && [...N.journals.values()].find((j) => j.external_reference === ref);
+        if (existing) return json(409, { error: 'conflict', id: existing.id });
+        const j = { id: `je-${N.journals.size + 1}`, state: 'draft', attachment: null, ...body };
+        N.journals.set(j.id, j);
+        return json(201, j);
+      }
+      const je = /\/v1\/journal-entries\/(je-\d+)(\/book)?$/.exec(url.pathname);
+      if (je) {
+        const j = N.journals.get(je[1]);
+        if (method === 'GET') return json(200, j);
+        if (method === 'PUT') {
+          if (j.state !== 'draft') return json(409, { error: 'conflict' });
+          const { attachment_id: aid, ...rest } = body;
+          Object.assign(j, rest);
+          if (aid) j.attachment = { id: aid, attachment_number: null };
+          return json(200, j);
+        }
+        if (method === 'POST' && je[2]) {
+          if (!j.attachment) return json(409, { error: 'attachment_required' });
+          if (j.lines.reduce((a, l) => a + l.amount, 0) !== 0) return json(400, { error: 'validation_error' });
+          j.state = 'booked';
+          j.attachment.attachment_number = [...N.journals.values()].filter((x) => x.state === 'booked').length;
+          const tx = N.bank.find((t) => t.journal_entries?.some((e) => e.id === j.id));
+          if (tx) { tx.state = 'reconciled'; tx.journal_entries = [{ id: j.id, state: 'booked' }]; }
+          return json(200, j);
+        }
+      }
       if (key.endsWith('/v1/contacts') && method === 'POST') return json(201, { id: 'nc-1' });
       if (key.endsWith('/v1/invoices') && method === 'POST') {
         const inv = { id: `ni-${w.numina.invoices.length + 1}`, invoice_number: 1001 + w.numina.invoices.length, status: 'sent', type: 'invoice', delivery_status: w.failSend ? 'failed' : 'sent', body, key: headers.get('idempotency-key') };
@@ -145,6 +207,13 @@ export function world() {
     }
 
     // ---- Claude ----
+    if (url.host === 'api.anthropic.com' && url.pathname === '/v1/messages' && Array.isArray(body.messages[0].content)) {
+      const file = Buffer.from(body.messages[0].content[0].source.data, 'base64').toString('latin1');
+      w.receiptCalls = (w.receiptCalls ?? 0) + 1;
+      w.lastReceiptPrompt = body.messages[0].content[1].text;
+      const out = w.receipts.get(file) ?? { readable: false, problem: 'Billedet er uskarpt', receipt_count: 1, document_type: 'andet', supplier: null, date: null, total: null, currency: null, description: '', payment: 'ukendt', card_last4: null, account_number: null, account_confident: false, private_suspect: false, tour_id: null };
+      return json(200, { id: `msg_${++n}`, type: 'message', role: 'assistant', model: body.model, content: [{ type: 'text', text: JSON.stringify(out) }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 10, output_tokens: 10 } });
+    }
     if (url.host === 'api.anthropic.com' && url.pathname === '/v1/messages') {
       const content = body.messages[0].content;
       const id = [...w.extractions.keys()].find((k) => content.includes(k));

@@ -10,6 +10,7 @@ export const NOTIFY_TYPES = {
   klar_til_faktura: { label: 'Tur klar til faktura', default: true },
   betaling: { label: 'Betaling modtaget', default: false },
   forfalden: { label: 'Faktura forfalden', default: true },
+  bilag: { label: 'Bilag der skal tages stilling til', default: true },
   fejl: { label: 'Fejl i synkronisering', default: true },
 };
 

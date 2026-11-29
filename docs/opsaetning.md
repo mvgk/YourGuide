@@ -72,3 +72,29 @@ https://www.googleapis.com/auth/admin.directory.user,https://www.googleapis.com/
 3. Totrinsbekræftelse på begge konti; Eva til almindelig bruger.
 4. Før drift: skær domain-wide delegation ned til `https://mail.google.com/` (eller `gmail.modify` + `gmail.send`),
    `calendar` og `drive.file`, og slå nøglepolitikken til igen, når nøglen er roteret.
+
+## Bilag fra telefonen (bygget 29.11.2026)
+
+- **Bilagssiden** `https://app.yourguide.dk/bilag.html` lægges på hjemmeskærmen som sit eget ikon ("Bilag").
+  Safari: Del → Føj til hjemmeskærm. Første gang skal der logges ind i ikonet (iPhone giver hvert
+  hjemmeskærm-ikon sit eget login), derefter i 180 dage.
+- Billeder komprimeres i telefonen (max 2000 px, JPEG), lægges i en kø (IndexedDB) og sendes derfra.
+  Uden net venter de, og telefonen prøver igen. Flere sider sættes sammen til ét billede.
+- **Serveren** (`src/bilag.js`): upload til Numinas bilagsindbakke (`POST /v1/attachments`, OCR til),
+  kopi i Drive-mappen "Bilag" i "YourGuide regnskab", Claude læser leverandør, dato, beløb, valuta,
+  konto og evt. tur. ✅ ("papiret må smides ud") vises først, når alle tre dele er lykkedes.
+- **Bogføring** (cron hvert kvarter):
+  - *Udlæg (betalt privat):* udgiftskonto mod udlægskontoen (Opsætning → Bilag), bogføres med det samme.
+  - *Firmakonto:* venter på en bankpost med samme beløb (fremmed valuta: ECB-kurs ±4 %) i op til
+    `matchDays` dage. Har Numina en kladde på bankposten, får den konto og bilag og bogføres (afstemt).
+    Ellers laves en kladde med bilaget, som afstemmes i Numina (`numina_kladde`).
+  - Usikker konto, privat-lignende køb, ikke-kvittering eller ingen bankpost → kladde i appen under
+    "Bilag", hvor Eva vælger konto og trykker Bogfør. Notifikation "Bilag der skal tages stilling til".
+  - Ingen momskode: virksomheden er momsfritaget (bekræftet: Numina lægger ikke kontoens standardmoms på).
+- **Månedsliste** til eva@ den 1. kl. 7+: alle bilag fra måneden med status, som hendes kontrol.
+- **Testet live i sandkassen 29.11.:** DSB 84 kr. (venter på bank), café 145,50 udlæg → godkendt og
+  bogført som bilag 1 (2750 mod 6860), uskarpt billede → rødt, dublet genkendt, upload via
+  kameraknappen i iPhone-emulering. Sandkassens indstillinger: udlæg 6860, bank 5820.
+- **Mangler i Evas rigtige Numina:** sæt udlægskonto (mellemregning med indehaver) og tjek, om Numina
+  laver kladder på bankposter fra bankforbindelsen. Gør den ikke, ender firmakort-bilag som
+  `numina_kladde` til afstemning i Numina, i stedet for at blive bogført helt automatisk.

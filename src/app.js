@@ -9,6 +9,7 @@ import { syncTour, conflicts, resyncAll } from './calendar.js';
 import { NOTIFY_TYPES, getPrefs, setPrefs, notify, nextNotification, subscribe, unsubscribe, deviceCount, scheduled } from './notify.js';
 import { scanInbox } from './inbox.js';
 import { runArchive } from './archive.js';
+import { receiveBilag, bookBilag, runBilag, monthlyReport, fileFromNumina, MIME, MAX_BYTES } from './bilag.js';
 
 const PAYMENT_SYNC_MS = 6 * 3600 * 1000;
 const LOCKED = ['faktureret', 'betalt'];
@@ -233,6 +234,8 @@ export async function cron(ctx) {
   if (ctx.numina && (!sync.lastPaymentSync || t - new Date(sync.lastPaymentSync) >= PAYMENT_SYNC_MS)) await step('payments', () => syncPayments(ctx));
   const archivedToday = sync.lastArchive && cphDate(new Date(sync.lastArchive)) === cphDate(t);
   if (ctx.google && ctx.env.MAILBOX && !archivedToday && cphHour(t) >= 2) await step('archive', () => archive(ctx));
+  if (ctx.numina) await step('bilag', () => runBilag(ctx));
+  await step('bilagsliste', () => monthlyReport(ctx));
   await step('notify', () => scheduled(ctx));
   return out;
 }
@@ -248,6 +251,7 @@ async function state(ctx, user) {
     settings: await repo.settings(),
     sync: await repo.sync(),
     mails: await repo.openMails(),
+    bilag: await repo.bilagList({ limit: 150 }),
     icsToken: await repo.icsToken(),
     prefs: await getPrefs(repo, user),
     notifyTypes: Object.fromEntries(Object.entries(NOTIFY_TYPES).map(([k, v]) => [k, v.label])),
@@ -407,7 +411,15 @@ async function api(ctx, req, url) {
   if (resource === 'invoices' && id && method === 'POST' && ['send', 'credit', 'delete-draft', 'paid'].includes(action)) {
     return json(200, await invoiceAction(ctx, id, action));
   }
-  if (resource === 'settings' && method === 'PUT') return json(200, await repo.kvSet('settings', cleanSettings(await readJson(req))));
+  if (resource === 'settings' && method === 'PUT') {
+    const input = await readJson(req);
+    const cur = await repo.settings();
+    return json(200, await repo.kvSet('settings', cleanSettings({ ...cur, ...input, bilag: { ...cur.bilag, ...input.bilag } })));
+  }
+  if (resource === 'bilag') {
+    const out = await bilagRoute(ctx, req, user, id, action);
+    return out instanceof Response ? out : json(200, out);
+  }
   if (resource === 'ics-token' && method === 'POST') return json(200, { icsToken: await repo.rotateIcsToken() });
   if (resource === 'inbox' && method === 'POST') return json(200, await inbox(ctx));
   if (resource === 'archive' && method === 'POST') return json(200, await archive(ctx));
@@ -415,6 +427,57 @@ async function api(ctx, req, url) {
     if (id === 'options' && method === 'GET') return json(200, await requireNumina(ctx).options());
     if (id === 'import-customers' && method === 'POST') return json(200, await importCustomers(ctx));
     if (id === 'sync' && method === 'POST') return json(200, await syncPayments(ctx));
+  }
+  throw new HttpError(404, 'Findes ikke');
+}
+
+// ---------------- Bilag ----------------
+
+const BILAG_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+async function bilagRoute(ctx, req, user, id, action) {
+  const { repo } = ctx;
+  const method = req.method;
+  if (!id && method === 'GET') return { bilag: await repo.bilagList({ limit: 150 }) };
+  if (!id && method === 'POST') {
+    requireNumina(ctx);
+    const bid = (req.headers.get('x-bilag-id') ?? '').toLowerCase();
+    if (!BILAG_ID.test(bid)) throw new HttpError(400, 'Mangler bilags-id');
+    const mime = (req.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
+    if (!MIME[mime]) throw new HttpError(415, 'Kun billeder (JPG, PNG) og PDF');
+    const data = new Uint8Array(await req.arrayBuffer());
+    if (!data.length) throw new HttpError(400, 'Tom fil');
+    if (data.length > MAX_BYTES) throw new HttpError(413, 'Filen er større end 10 MB');
+    return receiveBilag(ctx, { id: bid, data, mime, paid: req.headers.get('x-paid'), user });
+  }
+  const b = id && (await repo.bilag(id));
+  if (!b) throw new HttpError(404, 'Bilaget findes ikke');
+  const editable = ['gemt', 'kladde'].includes(b.status);
+  if (action === 'file' && method === 'GET') {
+    if (!b.numina_attachment_id) throw new HttpError(404, 'Filen er ikke gemt endnu');
+    const data = await fileFromNumina(requireNumina(ctx), b.numina_attachment_id);
+    return new Response(data, { headers: { 'Content-Type': b.mime, 'Content-Disposition': 'inline', 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff' } });
+  }
+  if (!action && method === 'PUT') {
+    if (!editable) throw new HttpError(409, 'Bilaget er bogført eller ikke læst og kan ikke rettes her');
+    const body = await readJson(req);
+    const accounts = (await repo.settings()).bilag.accounts;
+    const account = body.account == null ? b.data.account : Number(body.account);
+    if (account != null && !accounts.some((a) => a.number === account)) throw new HttpError(400, 'Ukendt konto');
+    const tourId = body.tourId === undefined ? b.data.tourId : body.tourId || null;
+    if (tourId && !(await repo.tour(tourId))) throw new HttpError(400, 'Turen findes ikke');
+    return repo.updateBilag(b.id, { paid: body.paid === undefined ? b.paid : body.paid === 'privat' ? 'privat' : 'bank', data: { account, tourId } });
+  }
+  if (action === 'book' && method === 'POST') {
+    if (!editable) throw new HttpError(409, 'Bilaget kan ikke bogføres');
+    requireNumina(ctx);
+    const out = await bookBilag(ctx, { ...b, status: 'kladde' }, { manual: true });
+    if (out.status === 'kladde' && out.data.reason) throw new HttpError(409, out.data.reason);
+    return out;
+  }
+  if (action === 'discard' && method === 'POST') {
+    if (!['ulaeselig', 'kladde', 'gemt', 'modtaget'].includes(b.status)) throw new HttpError(409, 'Bogførte bilag kan ikke kasseres');
+    return repo.updateBilag(b.id, { status: 'kasseret', data: { discardedBy: user } });
   }
   throw new HttpError(404, 'Findes ikke');
 }

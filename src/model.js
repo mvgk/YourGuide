@@ -17,7 +17,33 @@ export function defaultSettings() {
     invoiceMemo: 'Tak for samarbejdet.',
     calendarReminderMinutes: 120,
     numina: { salesAccountNumber: null, vatCode: null, bankAccountId: null, mode: 'send' },
+    bilag: defaultBilagSettings(),
   };
+}
+
+// Udgiftskonti, Claude vælger imellem. Numre fra standardkontoplanen (samme som Evas e-conomic),
+// og stikordene er det, hun har bogført på dem tidligere.
+export const EXPENSE_ACCOUNTS = [
+  { number: 2770, name: 'Rejseudgifter', hint: 'tog, bus, færge, metro, Rejsekort, cykelbillet, research og entré på research- og guideture, hotel på tur' },
+  { number: 2750, name: 'Restaurationsbesøg', hint: 'fortæring, café og restaurant i forbindelse med ture og møder' },
+  { number: 2775, name: 'Parkering, bro og færge', hint: 'parkering, brobizz, broafgift' },
+  { number: 2245, name: 'Kurser og uddannelse', hint: 'kurser, efteruddannelse, guideuddannelse' },
+  { number: 3600, name: 'Kontorartikler og tryksager', hint: 'papir, print, kort, tryksager' },
+  { number: 3604, name: 'It og software', hint: 'software, apps, abonnementer på it-tjenester' },
+  { number: 3617, name: 'Mindre anskaffelser', hint: 'udstyr under 33.000 kr.: oplader, mikrofon, paraply, cover, cykeludstyr' },
+  { number: 3610, name: 'Reparation og vedligeholdelse', hint: 'cykelreparation, reparation af udstyr' },
+  { number: 3620, name: 'Telefon', hint: 'mobilabonnement, telefon' },
+  { number: 3628, name: 'Porto og gebyrer', hint: 'porto, frimærker, gebyrer (ikke bank)' },
+  { number: 3629, name: 'Bankgebyrer', hint: 'gebyrer fra banken, valutagebyrer' },
+  { number: 3650, name: 'Forsikringer', hint: 'erhvervsforsikring, ansvarsforsikring' },
+  { number: 3661, name: 'Faglitteratur', hint: 'bøger, guidebøger, kort, aviser og tidsskrifter til research' },
+  { number: 3663, name: 'Kontingenter', hint: 'medlemskab af guideforening, IGC, faglige foreninger, regnskabsprogram' },
+  { number: 3664, name: 'Web-hotel og domænenavne', hint: 'domæne, hjemmeside, webhotel, Google Workspace' },
+  { number: 3780, name: 'Ikke fradragsberettiget', hint: 'private udgifter og andet, der ikke vedrører virksomheden' },
+];
+
+export function defaultBilagSettings() {
+  return { autoBook: true, matchDays: 14, udlaegAccount: null, bankLedgerAccount: null, accounts: EXPENSE_ACCOUNTS };
 }
 
 export function cleanCustomer(input) {
@@ -113,6 +139,23 @@ export function cleanSettings(input) {
       bankAccountId: str(nu.bankAccountId, 60) || null,
       mode: ['send', 'book', 'draft'].includes(nu.mode) ? nu.mode : 'send',
     },
+    bilag: cleanBilagSettings(input.bilag),
+  };
+}
+
+export function cleanBilagSettings(input = {}) {
+  const d = defaultBilagSettings();
+  const acct = (v) => (v === '' || v == null ? null : Number.isInteger(Number(v)) && Number(v) > 0 ? Number(v) : null);
+  const days = Number(input.matchDays);
+  const accounts = Array.isArray(input.accounts)
+    ? input.accounts.map((a) => ({ number: acct(a?.number), name: str(a?.name, 100), hint: str(a?.hint, 300) })).filter((a) => a.number && a.name).slice(0, 40)
+    : d.accounts;
+  return {
+    autoBook: input.autoBook === undefined ? d.autoBook : Boolean(input.autoBook),
+    matchDays: Number.isInteger(days) && days >= 1 && days <= 60 ? days : d.matchDays,
+    udlaegAccount: acct(input.udlaegAccount),
+    bankLedgerAccount: acct(input.bankLedgerAccount),
+    accounts: accounts.length ? accounts : d.accounts,
   };
 }
 

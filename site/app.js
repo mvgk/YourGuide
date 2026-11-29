@@ -91,7 +91,7 @@ function render() {
   $('#brand').textContent = S.settings.businessName;
   document.title = S.settings.businessName;
   for (const b of document.querySelectorAll('#nav button')) b.classList.toggle('active', b.dataset.view === view);
-  ({ overblik: renderOverview, ture: renderTours, faktura: renderInvoicing, kunder: renderCustomers, indstillinger: renderSettings })[view]();
+  ({ overblik: renderOverview, ture: renderTours, faktura: renderInvoicing, kunder: renderCustomers, bilag: renderBilag, indstillinger: renderSettings })[view]();
 }
 
 let loginEmail = '';
@@ -161,6 +161,7 @@ function renderOverview() {
       ${stat('Klar til faktura', ready, 'tur', 'ture')}
       ${stat('Udestående', outstanding, 'faktureret tur', 'fakturerede ture')}
     </div>
+    ${bilagNotice()}
     ${mailsSection()}
     <h2>Kommende ture</h2>
     <div class="card">
@@ -327,6 +328,15 @@ function renderSettings() {
         <label>Tekst på fakturaen <textarea name="invoiceMemo" placeholder="Fx begrundelse for momsfritagelse eller betalingsoplysninger">${esc(s.invoiceMemo)}</textarea></label>
         ${nu}
       </div>
+      <h2>Bilag</h2>
+      <div class="card">
+        <label class="check"><input type="checkbox" name="autoBook" ${s.bilag.autoBook ? 'checked' : ''}> Bogfør automatisk, når konto og bankpost er sikre</label>
+        <label>Vent på bankposten i (dage) <input type="number" name="matchDays" min="1" max="60" inputmode="numeric" value="${esc(s.bilag.matchDays)}"></label>
+        ${numinaOptions?.balanceAccounts ? `
+          <label>Konto til udlæg (betalt privat) <select name="udlaegAccount">${opt(numinaOptions.balanceAccounts, s.bilag.udlaegAccount)}</select></label>
+          <label>Bankkontoens konto i kontoplanen <select name="bankLedgerAccount">${opt(numinaOptions.balanceAccounts, s.bilag.bankLedgerAccount, 'Fra Numinas bankkonto')}</select></label>` : ''}
+        <p class="hint">Udlæg bogføres mod udlægskontoen (mellemregning med Eva). Udgifter bogføres uden moms, da virksomheden er momsfritaget.</p>
+      </div>
       <h2>Kalender</h2>
       <div class="card">
         <label>Påmindelse før hver tur <select name="calendarReminderMinutes">
@@ -361,6 +371,97 @@ function renderSettings() {
       if (view === 'indstillinger') renderSettings();
     });
   }
+}
+
+
+// ---------- Bilag ----------
+
+const BILAG_STATUS = {
+  modtaget: 'Tjekkes', ulaeselig: 'Ulæselig', gemt: 'Venter på bank', kladde: 'Kræver svar',
+  numina_kladde: 'Afstem i Numina', bogfoert: 'Bogført', kasseret: 'Kasseret',
+};
+const NEEDS = ['kladde', 'ulaeselig', 'numina_kladde'];
+const amountText = (r) => (r?.total != null ? new Intl.NumberFormat('da-DK', { style: 'currency', currency: r.currency || 'DKK' }).format(r.total) : '');
+const accountName = (n) => S.settings.bilag.accounts.find((a) => a.number === n)?.name ?? (n ? String(n) : '');
+
+function bilagNotice() {
+  const n = (S.bilag ?? []).filter((b) => NEEDS.includes(b.status)).length;
+  if (!n) return '';
+  return `<a class="card notice" href="#bilag"><strong>${n} bilag kræver svar</strong>
+    <span class="hint">Tryk for at se ${n === 1 ? 'det' : 'dem'}.</span></a>`;
+}
+
+function bilagRow(b) {
+  const r = b.data.read ?? {};
+  const title = r.supplier ? `${r.supplier}` : b.status === 'ulaeselig' ? (b.data.problem ?? 'Ulæseligt bilag') : 'Bilag';
+  const meta = [r.date && fmtDate(r.date), r.description, b.data.account && accountName(b.data.account), b.paid === 'privat' && 'udlæg'].filter(Boolean).join(' · ');
+  const note = b.status === 'kladde' || b.status === 'numina_kladde' ? b.data.reason : b.status === 'gemt' ? b.data.waiting : b.status === 'bogfoert' && b.data.attachmentNumber ? `Bilag ${b.data.attachmentNumber}` : '';
+  return `
+    <li class="row clickable" data-action="open-bilag" data-id="${esc(b.id)}">
+      <div>
+        <div class="title">${esc(title)}</div>
+        <div class="meta">${esc(meta || fmtTime(b.created_at))}</div>
+        ${note ? `<div class="meta">${esc(note)}</div>` : ''}
+      </div>
+      <div class="right">
+        <span class="amount">${esc(amountText(r))}</span>
+        <span class="badge s-${esc(b.status)}">${esc(BILAG_STATUS[b.status] ?? b.status)}</span>
+      </div>
+    </li>`;
+}
+
+function renderBilag() {
+  const list = (S.bilag ?? []).filter((b) => b.status !== 'kasseret');
+  const needs = list.filter((b) => NEEDS.includes(b.status));
+  const rest = list.filter((b) => !NEEDS.includes(b.status));
+  main.innerHTML = `
+    <div class="actions"><a class="btn primary" href="/bilag.html">📷 Nyt bilag</a></div>
+    <p class="hint">Fotografér bilag, så snart du har dem. Når de har fået ✅ på bilagssiden, må papiret smides ud.
+      Bilag bogføres selv, når kontoen er oplagt og bankposten passer. Resten lander her.</p>
+    ${needs.length ? `<h2>Kræver svar</h2><div class="card"><ul class="list">${needs.map(bilagRow).join('')}</ul></div>` : ''}
+    <h2>Alle bilag</h2>
+    <div class="card">
+      ${rest.length ? `<ul class="list">${rest.map(bilagRow).join('')}</ul>` : '<div class="empty">Ingen bilag endnu.</div>'}
+    </div>
+    <p class="hint">Læg bilagssiden på hjemmeskærmen: åbn <a href="/bilag.html">bilagssiden</a> i Safari, tryk Del → “Føj til hjemmeskærm”.</p>`;
+}
+
+function bilagDialog(b) {
+  const r = b.data.read ?? {};
+  const editable = ['gemt', 'kladde'].includes(b.status);
+  const accounts = S.settings.bilag.accounts;
+  const near = r.date ? S.tours.filter((t) => Math.abs(new Date(t.date) - new Date(r.date)) <= 7 * 86400000).sort(byDate) : [];
+  const file = b.mime === 'application/pdf'
+    ? `<p><a class="btn" href="/api/bilag/${esc(b.id)}/file" target="_blank" rel="noopener">Åbn PDF</a></p>`
+    : `<img class="bilag-preview" src="/api/bilag/${esc(b.id)}/file" alt="Bilaget">`;
+  openDialog(`
+    <form data-form="bilag" data-id="${esc(b.id)}">
+      <h2>${esc(r.supplier ?? 'Bilag')} ${r.total != null ? `· ${esc(amountText(r))}` : ''}</h2>
+      <p class="hint">${esc([r.date && fmtDate(r.date), r.description].filter(Boolean).join(' · '))}</p>
+      <p><span class="badge s-${esc(b.status)}">${esc(BILAG_STATUS[b.status])}</span>
+        ${b.data.reason ? `<span class="warn"> ${esc(b.data.reason)}</span>` : ''}${b.data.problem ? `<span class="warn"> ${esc(b.data.problem)}</span>` : ''}</p>
+      ${b.status === 'bogfoert' ? `<p class="hint">Bogført${b.data.attachmentNumber ? ` som bilag ${esc(b.data.attachmentNumber)}` : ''} på ${esc(accountName(b.data.account))}${b.data.amountDkk ? `, ${esc(money(b.data.amountDkk))}` : ''}. Fejl rettes med en modpostering i Numina.</p>` : ''}
+      ${b.status === 'numina_kladde' ? '<p class="hint">Posteringen ligger som kladde i Numina med bilaget vedhæftet. Afstem den med bankposten i Numina.</p>' : ''}
+      ${editable ? `
+        <label>Konto <select name="account" required>
+          <option value="">Vælg…</option>
+          ${accounts.map((a) => `<option value="${a.number}" ${a.number === b.data.account ? 'selected' : ''}>${a.number} – ${esc(a.name)}</option>`).join('')}
+        </select></label>
+        <label>Betalt med <select name="paid">
+          <option value="bank" ${b.paid === 'bank' ? 'selected' : ''}>Firmakonto / kort</option>
+          <option value="privat" ${b.paid === 'privat' ? 'selected' : ''}>Privat (udlæg)</option>
+        </select></label>
+        <label>Hører til tur <select name="tourId">
+          <option value="">Ingen</option>
+          ${near.map((t) => `<option value="${esc(t.id)}" ${t.id === b.data.tourId ? 'selected' : ''}>${esc(fmtDate(t.date))} · ${esc(t.title)}</option>`).join('')}
+        </select></label>` : ''}
+      ${file}
+      <div class="actions">
+        ${editable ? '<button class="primary" name="do" value="book">Bogfør</button><button name="do" value="save">Gem</button>' : ''}
+        ${['ulaeselig', 'kladde', 'gemt', 'modtaget'].includes(b.status) ? `<button type="button" class="danger" data-action="discard-bilag" data-id="${esc(b.id)}">Kassér</button>` : ''}
+        <span class="spacer"></span><button type="button" data-action="close">Luk</button>
+      </div>
+    </form>`);
 }
 
 // ---------- Notifikationer ----------
@@ -415,6 +516,13 @@ async function pushOff() {
 
 // Direkte link til en tur: https://app.yourguide.dk/#tur=<id>
 function openFromHash() {
+  if (S && location.hash === '#bilagside') { location.replace('/bilag.html'); return; }
+  if (S && location.hash === '#bilag') {
+    history.replaceState(null, '', location.pathname);
+    view = 'bilag';
+    render();
+    return;
+  }
   const m = /^#tur=([0-9a-f-]{36})$/.exec(location.hash);
   if (!m || !S) return;
   history.replaceState(null, '', location.pathname);
@@ -738,13 +846,27 @@ document.addEventListener('submit', (e) => {
       }
     });
   }
+  if (kind === 'bilag') {
+    const d = formData(form);
+    const book = e.submitter?.value === 'book';
+    return run(async () => {
+      await api('PUT', `bilag/${id}`, { account: d.account ? Number(d.account) : null, paid: d.paid, tourId: d.tourId || null });
+      if (book) {
+        const b = await api('POST', `bilag/${id}/book`);
+        toast(b.status === 'bogfoert' ? 'Bogført' : b.status === 'numina_kladde' ? 'Lagt som kladde i Numina' : b.data.waiting || 'Gemt');
+      } else toast('Gemt');
+      dialog.close();
+      await reload();
+    });
+  }
   if (kind === 'settings') {
     const d = formData(form);
     const numina = numinaOptions
       ? { salesAccountNumber: d.salesAccountNumber, vatCode: d.vatCode, bankAccountId: d.bankAccountId, mode: d.mode }
       : S.settings.numina;
     return run(async () => {
-      await api('PUT', 'settings', { ...d, numina });
+      const bilag = { autoBook: d.autoBook === 'on', matchDays: Number(d.matchDays), udlaegAccount: d.udlaegAccount ?? S.settings.bilag.udlaegAccount, bankLedgerAccount: d.bankLedgerAccount ?? S.settings.bilag.bankLedgerAccount };
+      await api('PUT', 'settings', { ...d, numina, bilag });
       await reload();
     }, 'Opsætning gemt');
   }
@@ -898,6 +1020,14 @@ document.addEventListener('click', (e) => {
         await api('POST', 'ics-token');
         await reload();
       }, 'Ny adresse lavet');
+    case 'open-bilag': return bilagDialog(S.bilag.find((b) => b.id === id));
+    case 'discard-bilag':
+      if (!confirm('Kassér bilaget? Det bliver ikke bogført. Gem papiret, hvis det er et rigtigt bilag.')) return undefined;
+      return run(async () => {
+        await api('POST', `bilag/${id}/discard`);
+        dialog.close();
+        await reload();
+      }, 'Kasseret');
     case 'logout':
       return run(async () => {
         await api('POST', 'logout');
@@ -943,5 +1073,5 @@ async function finishGoogleLogin() {
 }
 
 // Et link til en tur huskes, hvis brugeren først skal logge ind.
-const pendingHash = /^#tur=/.test(location.hash) ? location.hash : '';
+const pendingHash = /^#(tur=|bilag)/.test(location.hash) ? location.hash : '';
 finishGoogleLogin().finally(() => reload().then(openFromHash).catch(() => render()));

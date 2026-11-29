@@ -21,7 +21,7 @@ export class Repo {
   async settings() {
     const base = defaultSettings();
     const s = await this.kvGet('settings', {});
-    return { ...base, ...s, numina: { ...base.numina, ...s.numina } };
+    return { ...base, ...s, numina: { ...base.numina, ...s.numina }, bilag: { ...base.bilag, ...s.bilag } };
   }
   async sync() { return this.kvGet('sync', {}); }
   async updateSync(patch) { return this.kvSet('sync', { ...(await this.sync()), ...patch }); }
@@ -172,6 +172,37 @@ export class Repo {
       .bind(key, driveId, name, new Date().toISOString()).run();
   }
 
+  // ---- bilag ----
+  async bilag(id) { return bilagRow(await this.db.prepare('SELECT * FROM bilag WHERE id = ?').bind(id).first()); }
+  async bilagBySha(sha) {
+    return bilagRow(await this.db.prepare("SELECT * FROM bilag WHERE sha256 = ? AND status != 'kasseret' ORDER BY created_at LIMIT 1").bind(sha).first());
+  }
+  async bilagList({ status = null, limit = 100 } = {}) {
+    const q = status
+      ? this.db.prepare(`SELECT * FROM bilag WHERE status IN (${status.map(() => '?').join(',')}) ORDER BY created_at DESC LIMIT ?`).bind(...status, limit)
+      : this.db.prepare('SELECT * FROM bilag ORDER BY created_at DESC LIMIT ?').bind(limit);
+    return (await q.all()).results.map(bilagRow);
+  }
+  async bilagSince(fromIso, toIso) {
+    const { results } = await this.db.prepare('SELECT * FROM bilag WHERE created_at >= ? AND created_at < ? ORDER BY created_at').bind(fromIso, toIso).all();
+    return results.map(bilagRow);
+  }
+  async addBilag(b) {
+    const t = b.createdAt ?? new Date().toISOString();
+    await this.db.prepare('INSERT INTO bilag (id, created_at, created_by, status, sha256, mime, size, paid, data, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(b.id, t, b.createdBy, b.status, b.sha256, b.mime, b.size, b.paid, JSON.stringify(b.data ?? {}), t).run();
+    return this.bilag(b.id);
+  }
+  // `patch` kan indeholde kolonner og `data` (flettes ind i det eksisterende).
+  async updateBilag(id, patch) {
+    const cur = await this.bilag(id);
+    if (!cur) return null;
+    const next = { ...cur, ...patch, data: { ...cur.data, ...(patch.data ?? {}) } };
+    await this.db.prepare('UPDATE bilag SET status = ?, paid = ?, numina_attachment_id = ?, drive_id = ?, data = ?, updated_at = ? WHERE id = ?')
+      .bind(next.status, next.paid, next.numina_attachment_id ?? null, next.drive_id ?? null, JSON.stringify(next.data), new Date().toISOString(), id).run();
+    return this.bilag(id);
+  }
+
   // ---- login ----
   async putLoginCode(email, codeHash, expires) {
     await this.db.prepare('INSERT INTO login_codes (email, code_hash, expires, attempts) VALUES (?, ?, ?, 0) ON CONFLICT(email) DO UPDATE SET code_hash = excluded.code_hash, expires = excluded.expires, attempts = 0')
@@ -185,4 +216,10 @@ export class Repo {
   async exportAll() {
     return { exportedAt: new Date().toISOString(), customers: await this.customers(), tours: await this.tours(), settings: await this.settings() };
   }
+}
+
+function bilagRow(row) {
+  if (!row) return null;
+  const { data, ...rest } = row;
+  return { ...rest, data: JSON.parse(data || '{}') };
 }

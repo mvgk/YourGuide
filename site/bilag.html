@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="da">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex">
+  <title>Bilag</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="manifest" href="/bilag.webmanifest">
+  <link rel="apple-touch-icon" href="/icons/bilag-180.png">
+  <link rel="icon" href="/icons/bilag-192.png">
+  <meta name="theme-color" content="#a35a00">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Bilag">
+</head>
+<body class="bilag-page">
+  <header class="top">
+    <h1>Bilag</h1>
+    <a class="btn small" href="/#bilag">YourGuide</a>
+  </header>
+  <main id="main">
+    <section class="capture">
+      <label class="shoot" for="camera">
+        <span class="shoot-icon" aria-hidden="true">📷</span>
+        <span>Tag billede af bilag</span>
+      </label>
+      <input id="camera" type="file" accept="image/*" capture="environment" hidden>
+      <label class="btn pick" for="files">Vælg billeder eller PDF</label>
+      <input id="files" type="file" accept="image/*,application/pdf" multiple hidden>
+
+      <fieldset class="paid" aria-label="Betalt med">
+        <label><input type="radio" name="paid" value="bank" checked> Firmakonto / kort</label>
+        <label><input type="radio" name="paid" value="privat"> Privat (udlæg)</label>
+      </fieldset>
+      <label class="pages"><input type="checkbox" id="multi"> Bilaget har flere sider</label>
+      <div id="pending" hidden></div>
+    </section>
+
+    <h2>Seneste bilag</h2>
+    <p class="hint">Når et bilag får <strong>✅</strong>, er det gemt i regnskabet og i Drive, og papiret må smides ud.</p>
+    <ul class="list bilag-list" id="list"><li class="empty">Henter…</li></ul>
+  </main>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="/bilag.js"></script>
+</body>
+</html>

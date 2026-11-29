@@ -77,6 +77,9 @@ export class Numina {
       this.request('GET', '/v1/bank-accounts'),
     ]);
     return {
+      balanceAccounts: (accounts.accounts ?? [])
+        .filter((a) => a.account_type === 'status')
+        .map((a) => ({ number: a.account_number, name: a.name })),
       salesAccounts: (accounts.accounts ?? [])
         .filter((a) => a.account_type === 'profitAndLoss')
         .map((a) => ({ number: a.account_number, name: a.name })),
@@ -153,6 +156,37 @@ export class Numina {
     });
   }
   deleteDraft(id) { return this.request('DELETE', `/v1/invoices/${encodeURIComponent(id)}`); }
+
+  // ---- bilag og posteringer ----
+
+  // Lægger en fil i bilagsindbakken. Samme fil igen giver det eksisterende bilag tilbage
+  // (`duplicate: true`), så et genforsøg aldrig laver to bilag.
+  async uploadAttachment({ data, mime, name }) {
+    const form = new FormData();
+    form.append('file', new Blob([data], { type: mime }), name);
+    form.append('run_ocr', 'true');
+    let res;
+    try {
+      res = await this.fetch(`${this.base}/v1/attachments`, {
+        method: 'POST', headers: { Authorization: `Bearer ${this.apiKey}`, Accept: 'application/json' }, body: form, signal: AbortSignal.timeout(60000),
+      });
+    } catch (err) {
+      throw new NuminaError(`Kunne ikke få forbindelse til Numina: ${err.message}`);
+    }
+    const json = await res.json().catch(() => null);
+    if (!res.ok) throw new NuminaError(`Numina svarede ${res.status}: ${json?.error_description || json?.error || res.statusText}`, { status: res.status, code: json?.error, body: json });
+    return { attachment: json.attachment, duplicate: Boolean(json.duplicate) };
+  }
+
+  async accounts() { return (await this.request('GET', '/v1/accounts')).accounts ?? []; }
+  async bankAccounts() { return (await this.request('GET', '/v1/bank-accounts')).bank_accounts ?? []; }
+
+  bankTransactions(query) { return this.paged('/v1/bank-transactions', 'bank_transactions', query, 500); }
+
+  createJournal(body, idempotencyKey) { return this.request('POST', '/v1/journal-entries', { body, idempotencyKey }); }
+  getJournal(id) { return this.request('GET', `/v1/journal-entries/${encodeURIComponent(id)}`); }
+  updateJournal(id, body) { return this.request('PUT', `/v1/journal-entries/${encodeURIComponent(id)}`, { body }); }
+  bookJournal(id) { return this.request('POST', `/v1/journal-entries/${encodeURIComponent(id)}/book`); }
 }
 
 const COUNTRIES = {

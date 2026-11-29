@@ -281,9 +281,9 @@ test('cron kræver nøgle og kører indbakke, betalinger og arkiv efter tidsplan
   clock = new Date('2026-06-21T00:30:00Z'); // 02:30 dansk tid, nyt døgn
   const r = await call('POST', '/api/cron', null, { 'X-Cron-Key': 'cron-nøgle' });
   assert.equal(r.status, 200);
-  assert.deepEqual(Object.keys(r.json).sort(), ['archive', 'inbox', 'notify', 'payments']);
+  assert.deepEqual(Object.keys(r.json).sort(), ['archive', 'bilag', 'bilagsliste', 'inbox', 'notify', 'payments']);
   const r2 = await call('POST', '/api/cron', null, { 'X-Cron-Key': 'cron-nøgle' });
-  assert.deepEqual(Object.keys(r2.json).sort(), ['inbox', 'notify'], 'betalinger og arkiv venter til næste gang');
+  assert.deepEqual(Object.keys(r2.json).sort(), ['bilag', 'bilagsliste', 'inbox', 'notify'], 'betalinger og arkiv venter til næste gang');
 });
 
 test('notifikationer: push til tilmeldte enheder, indstillinger, tur i morgen og ingen dubletter', async () => {
